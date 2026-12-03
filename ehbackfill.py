@@ -61,7 +61,8 @@ def parse_ehviewer(path: str) -> dict | None:
         return None
     try:
         if lines[0].startswith("VERSION"):
-            ver = lines[0].split("=", 1)[1].strip()
+            # 真实文件写的是 "VERSION2"（没有等号），也有 "VERSION=2" 的写法，两种都要认
+            ver = lines[0][len("VERSION"):].lstrip("=").strip()
             if ver != "2":
                 return None
             gid, token = int(lines[2]), lines[3].strip()
