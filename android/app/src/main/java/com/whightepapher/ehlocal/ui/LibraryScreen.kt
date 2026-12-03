@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -22,6 +23,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -49,23 +51,28 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import android.graphics.Bitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.DpOffset
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.core.LibraryItem
@@ -87,7 +94,6 @@ fun LibraryScreen(
 ) {
     val items by viewModel.filtered.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
-    val query by viewModel.query.collectAsStateWithLifecycle()
     val selectedCategories by viewModel.categories.collectAsStateWithLifecycle()
     val selectedTags by viewModel.tags.collectAsStateWithLifecycle()
     val tagStats by viewModel.tagStats.collectAsStateWithLifecycle()
@@ -98,135 +104,167 @@ fun LibraryScreen(
     val clipboard = LocalClipboardManager.current
     var sheetNamespace by remember { mutableStateOf<String?>(null) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("EHLocal", fontWeight = FontWeight.SemiBold)
-                        Text(
-                            "${stats.total} 本 · 已有标签 ${stats.withTags}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+    // 网格状态提到这里：列表短暂变空（比如搜索中）再回来时滚动位置不会丢。
+    val gridState = rememberLazyGridState()
+
+    // 全屏只有一个菜单：长按只记录「哪一本 + 按在哪个坐标」。
+    var menuTarget by remember { mutableStateOf<LibraryItem?>(null) }
+    var menuAnchor by remember { mutableStateOf(IntOffset.Zero) }
+
+    // 卡片只拿这一个稳定对象，不再每个 item 各系三个 lambda。
+    val actions = remember(context, clipboard, viewModel) {
+        CardActions(
+            onOpen = { item ->
+                val opened = Opener.openImage(context, item.coverRef.orEmpty())
+                if (!opened) toast(context, "打不开：这张图可能不在，或没有图片查看器")
+            },
+            onCopyPath = { item ->
+                clipboard.setText(AnnotatedString(viewModel.pathOf(item)))
+                toast(context, "已复制路径")
+            },
+            onCopyUrl = { item ->
+                item.webUrl?.let { clipboard.setText(AnnotatedString(it)) }
+                toast(context, "已复制 e 站链接")
+            },
+            onLongPress = { item, anchor ->
+                menuAnchor = anchor
+                menuTarget = item
+            },
+        )
+    }
+
+    val namespaces = remember(tagStats) { tagStats.keys.toList() }
+
+    Box(Modifier.fillMaxSize()) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text("EHLocal", fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "${stats.total} 本 · 已有标签 ${stats.withTags}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    },
+                    actions = {
+                        IconButton(onClick = { viewModel.scan(incremental = true) }) {
+                            Icon(Icons.Filled.Refresh, contentDescription = "重新扫描（增量）")
+                        }
+                        IconButton(onClick = onOpenSettings) {
+                            Icon(Icons.Filled.Settings, contentDescription = "设置")
+                        }
+                    },
+                )
+            },
+        ) { padding ->
+            Column(Modifier.padding(padding).fillMaxSize()) {
+                if (!storageGranted) {
+                    PermissionCard(onRequestPermission = onRequestPermission, onPickSaf = onPickSaf)
+                }
+
+                SearchField(viewModel)
+
+                StatusBar(
+                    stats = stats,
+                    scanState = scanState,
+                    fetchState = fetchState,
+                    onUpdateTags = { viewModel.updateTags(includeFailed = false) },
+                    onRetryFailed = { viewModel.updateTags(includeFailed = true) },
+                    onCancel = viewModel::cancelFetch,
+                )
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    item {
+                        AssistChip(
+                            onClick = viewModel::clearCategories,
+                            label = { Text("全部类型") },
+                            enabled = true,
                         )
                     }
-                },
-                actions = {
-                    IconButton(onClick = { viewModel.scan(incremental = true) }) {
-                        Icon(Icons.Filled.Refresh, contentDescription = "重新扫描（增量）")
+                    items(categoryCounts, key = { it.first }) { entry ->
+                        FilterChip(
+                            selected = selectedCategories.isNotEmpty() && entry.first in selectedCategories,
+                            onClick = { viewModel.toggleCategory(entry.first) },
+                            label = { Text("${entry.first} ${entry.second}") },
+                        )
                     }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Filled.Settings, contentDescription = "设置")
+                }
+
+                if (selectedTags.isNotEmpty()) {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        items(selectedTags.toList(), key = { it }) { key ->
+                            InputChip(
+                                selected = true,
+                                onClick = { viewModel.toggleTag(key) },
+                                label = { Text(key, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            )
+                        }
                     }
-                },
-            )
-        },
-    ) { padding ->
-        Column(Modifier.padding(padding).fillMaxSize()) {
-            if (!storageGranted) {
-                PermissionCard(onRequestPermission = onRequestPermission, onPickSaf = onPickSaf)
-            }
-
-            OutlinedTextField(
-                value = query,
-                onValueChange = viewModel::setQuery,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-                singleLine = true,
-                placeholder = { Text("搜标题 / 标签，空格分隔多个词") },
-                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
-            )
-
-            StatusBar(
-                stats = stats,
-                scanState = scanState,
-                fetchState = fetchState,
-                onUpdateTags = { viewModel.updateTags(includeFailed = false) },
-                onRetryFailed = { viewModel.updateTags(includeFailed = true) },
-                onCancel = viewModel::cancelFetch,
-            )
-
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                item {
-                    AssistChip(
-                        onClick = viewModel::clearCategories,
-                        label = { Text("全部类型") },
-                        enabled = true,
-                    )
                 }
-                items(categoryCounts, key = { it.first }) { entry ->
-                    FilterChip(
-                        selected = selectedCategories.isNotEmpty() && entry.first in selectedCategories,
-                        onClick = { viewModel.toggleCategory(entry.first) },
-                        label = { Text("${entry.first} ${entry.second}") },
-                    )
-                }
-            }
 
-            if (selectedTags.isNotEmpty()) {
                 LazyRow(
                     modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
                     contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    items(selectedTags.toList(), key = { it }) { key ->
-                        InputChip(
-                            selected = true,
-                            onClick = { viewModel.toggleTag(key) },
-                            label = { Text(key, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    items(namespaces, key = { it }) { namespace ->
+                        val count = tagStats[namespace]?.size ?: 0
+                        AssistChip(
+                            onClick = { sheetNamespace = namespace },
+                            label = { Text("$namespace ($count)") },
                         )
                     }
                 }
-            }
 
-            LazyRow(
-                modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                items(tagStats.keys.map { it }.toList(), key = { it }) { namespace ->
-                    val count = tagStats[namespace]?.size ?: 0
-                    AssistChip(
-                        onClick = { sheetNamespace = namespace },
-                        label = { Text("$namespace ($count)") },
-                    )
-                }
-            }
-
-            Box(Modifier.weight(1f)) {
-                if (items.isEmpty()) {
-                    EmptyState(stats = stats, hasQuery = query.isNotBlank() || selectedTags.isNotEmpty())
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize(),
-                    ) {
-                        items(items, key = { it.dirname }) { item ->
-                            GalleryCard(
-                                item = item,
-                                covers = viewModel.covers,
-                                onClick = {
-                                    val opened = Opener.openImage(context, item.coverRef.orEmpty())
-                                    if (!opened) toast(context, "打不开：这张图可能不在，或没有图片查看器")
-                                },
-                                onCopyPath = {
-                                    clipboard.setText(AnnotatedString(viewModel.pathOf(item)))
-                                    toast(context, "已复制路径")
-                                },
-                                onCopyUrl = {
-                                    item.webUrl?.let { clipboard.setText(AnnotatedString(it)) }
-                                    toast(context, "已复制 e 站链接")
-                                },
-                            )
+                Box(Modifier.weight(1f)) {
+                    if (items.isEmpty()) {
+                        EmptyState(stats = stats)
+                    } else {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2),
+                            state = gridState,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxSize(),
+                        ) {
+                            items(
+                                items = items,
+                                key = { it.dirname },
+                                contentType = { "card" },
+                            ) { item ->
+                                GalleryCard(
+                                    item = item,
+                                    covers = viewModel.covers,
+                                    actions = actions,
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        // 唯一的一个菜单：0 尺寸锚点跟着长按坐标走。
+        val target = menuTarget
+        if (target != null) {
+            Box(Modifier.offset { menuAnchor }) {
+                GalleryMenu(
+                    item = target,
+                    onDismiss = { menuTarget = null },
+                    actions = actions,
+                )
             }
         }
     }
@@ -242,6 +280,37 @@ fun LibraryScreen(
             onDismiss = { sheetNamespace = null },
         )
     }
+}
+
+/**
+ * 搜索框自己订阅输入状态：敲字只重组这一小块，不会把整个网格带着一起重组。
+ * 过滤侧在 ViewModel 里做了 150ms debounce。
+ */
+@Composable
+private fun SearchField(viewModel: LibraryViewModel) {
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    OutlinedTextField(
+        value = query,
+        onValueChange = viewModel::setQuery,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+        singleLine = true,
+        placeholder = { Text("搜标题 / 标签，空格分隔多个词") },
+        leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+    )
+}
+
+/** 卡片回调收拢成一个 @Stable 对象：所有卡片共用同一个实例，重组时参数保持相等。 */
+@Stable
+private class CardActions(
+    val onOpen: (LibraryItem) -> Unit,
+    val onCopyPath: (LibraryItem) -> Unit,
+    val onCopyUrl: (LibraryItem) -> Unit,
+    val onLongPress: (LibraryItem, IntOffset) -> Unit,
+)
+
+/** 卡片在窗口里的位置。故意不是 State：滚动时它每帧都变，写成 State 会引发重组风暴。 */
+private class AnchorHolder {
+    var position: IntOffset = IntOffset.Zero
 }
 
 @Composable
@@ -364,15 +433,11 @@ private fun StatusBar(
 }
 
 @Composable
-private fun EmptyState(stats: LibraryStats, hasQuery: Boolean) {
+private fun EmptyState(stats: LibraryStats) {
     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
         Column(horizontalAlignment = Alignment.CenterHorizontally) {
             Text(
-                when {
-                    stats.total == 0 -> "还没有扫描到本子"
-                    hasQuery -> "没有匹配的结果"
-                    else -> "列表为空"
-                },
+                if (stats.total == 0) "还没有扫描到本子" else "没有匹配的结果",
                 style = MaterialTheme.typography.titleMedium,
             )
             Spacer(Modifier.height(6.dp))
@@ -390,61 +455,32 @@ private fun EmptyState(stats: LibraryStats, hasQuery: Boolean) {
 private fun GalleryCard(
     item: LibraryItem,
     covers: CoverStore,
-    onClick: () -> Unit,
-    onCopyPath: () -> Unit,
-    onCopyUrl: () -> Unit,
+    actions: CardActions,
 ) {
-    var menuOpen by remember { mutableStateOf(false) }
+    val anchor = remember { AnchorHolder() }
 
     Column(
         Modifier
             .clip(RoundedCornerShape(10.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .combinedClickable(onClick = onClick, onLongClick = { menuOpen = true }),
+            .onGloballyPositioned { coordinates ->
+                // 菜单弹在长按的那张卡上：锚点取卡片靠上部的位置。
+                val origin = coordinates.positionInRoot()
+                anchor.position = IntOffset(
+                    origin.x.toInt() + coordinates.size.width / 3,
+                    origin.y.toInt() + coordinates.size.height / 3,
+                )
+            }
+            .combinedClickable(
+                onClick = { actions.onOpen(item) },
+                onLongClick = { actions.onLongPress(item, anchor.position) },
+            ),
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(0.72f)
-                .background(Color(0xFF0E1013)),
-        ) {
-            var shown by remember(item.dirname, item.coverRef) { mutableStateOf<Bitmap?>(null) }
-            LaunchedEffect(item.dirname, item.coverRef) {
-                shown = item.coverRef?.let { ref -> covers.load(item.dirname, ref) }
-            }
-            val preview = shown
-            if (preview != null) {
-                androidx.compose.foundation.Image(
-                    bitmap = preview.asImageBitmap(),
-                    contentDescription = item.displayTitle,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
-            } else {
-                Text(
-                    item.displayTitle.take(1),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.Center),
-                )
-            }
-
-            DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                DropdownMenuItem(
-                    text = { Text("复制目录路径") },
-                    onClick = { menuOpen = false; onCopyPath() },
-                )
-                DropdownMenuItem(
-                    text = { Text("复制 e 站链接") },
-                    enabled = item.webUrl != null,
-                    onClick = { menuOpen = false; onCopyUrl() },
-                )
-                DropdownMenuItem(
-                    text = { Text("用图片查看器打开") },
-                    onClick = { menuOpen = false; onClick() },
-                )
-            }
-        }
+        CoverThumb(
+            item = item,
+            covers = covers,
+            modifier = Modifier.fillMaxWidth().aspectRatio(0.72f),
+        )
 
         Column(Modifier.padding(8.dp)) {
             Text(
@@ -468,12 +504,72 @@ private fun GalleryCard(
                     Spacer(Modifier.width(6.dp))
                 }
                 Text(
-                    item.pages?.let { "$it 页" }.orEmpty(),
+                    item.subtitle,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
+    }
+}
+
+/**
+ * 封面只从 [CoverStore] 的共享状态读，卡片自己不留 bitmap 状态；
+ * 读封面结果的重组范围也就缩到了这一个 composable 里。
+ */
+@Composable
+private fun CoverThumb(item: LibraryItem, covers: CoverStore, modifier: Modifier) {
+    val preview by covers.state(item.dirname)
+
+    LaunchedEffect(item.dirname, item.coverRef, covers.generation) {
+        covers.ensure(item.dirname, item.coverRef)
+    }
+    DisposableEffect(item.dirname) {
+        covers.markVisible(item.dirname)
+        onDispose { covers.markHidden(item.dirname) }
+    }
+
+    Box(modifier.background(Color(0xFF0E1013))) {
+        val bitmap = preview
+        if (bitmap != null) {
+            androidx.compose.foundation.Image(
+                bitmap = bitmap.asImageBitmap(),
+                contentDescription = item.displayTitle,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else {
+            Text(
+                item.initial,
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.align(Alignment.Center),
+            )
+        }
+    }
+}
+
+/** 全屏共用的一张菜单，锚点是长按坐标上的 0 尺寸 Box。 */
+@Composable
+private fun GalleryMenu(item: LibraryItem, onDismiss: () -> Unit, actions: CardActions) {
+    DropdownMenu(
+        expanded = true,
+        onDismissRequest = onDismiss,
+        offset = DpOffset(8.dp, 8.dp),
+    ) {
+        DropdownMenuItem(
+            text = { Text("复制目录路径") },
+            onClick = { onDismiss(); actions.onCopyPath(item) },
+        )
+        DropdownMenuItem(
+            text = { Text("复制 e 站链接") },
+            enabled = item.webUrl != null,
+            onClick = { onDismiss(); actions.onCopyUrl(item) },
+        )
+        DropdownMenuItem(
+            text = { Text("用图片查看器打开") },
+            onClick = { onDismiss(); actions.onOpen(item) },
+        )
     }
 }
 

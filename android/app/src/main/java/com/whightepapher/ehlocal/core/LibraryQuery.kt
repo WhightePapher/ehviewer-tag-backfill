@@ -1,6 +1,15 @@
 package com.whightepapher.ehlocal.core
 
-/** 一条本地库记录（只读快照，UI 与过滤逻辑共用）。 */
+import androidx.compose.runtime.Immutable
+
+/**
+ * 一条本地库记录（只读快照，UI 与过滤逻辑共用）。
+ *
+ * 组合期会读的派生字符串（标题、副标题、首字、e 站链接、检索用的搜索串）全部在构造时算一次：
+ * 构造发生在 DB 读取的 IO 线程上，滚动时不再做 take/trim/replace。
+ * `@Immutable` 让 Compose 能跳过没变的卡片（[tags] 虽然是 List，但这条记录里只读不写）。
+ */
+@Immutable
 data class LibraryItem(
     val dirname: String,
     val gid: Long,
@@ -15,24 +24,25 @@ data class LibraryItem(
     val tagState: Int,
     val tagError: String?,
 ) {
-    val displayTitle: String
-        get() = title?.takeIf { it.isNotBlank() }
-            ?: titleJpn?.takeIf { it.isNotBlank() }
-            ?: dirname
+    val displayTitle: String = firstNonBlank(title, titleJpn) ?: dirname
+
+    /** 标题占位符用的首字（没有封面时显示）。 */
+    val initial: String = displayTitle.take(1).ifBlank { "#" }
+
+    /** 卡片第二行右侧的页数文字，空串表示没有页数。 */
+    val subtitle: String = pages?.let { "$it 页" }.orEmpty()
 
     val hasTags: Boolean get() = tagState == TAG_OK
 
-    val webUrl: String?
-        get() = token?.takeIf { it.isNotBlank() }?.let { "https://e-hentai.org/g/$gid/$it/" }
+    val webUrl: String? = firstNonBlank(token)?.let { "https://e-hentai.org/g/$gid/$it/" }
 
-    private val searchBlob: String by lazy {
-        buildString {
-            append(title.orEmpty().lowercase()).append('\n')
-            append(titleJpn.orEmpty().lowercase()).append('\n')
-            for (tag in tags) {
-                append(tag.key.lowercase()).append('\n')
-                append(tag.name.lowercase()).append('\n')
-            }
+    /** 检索用小写串，构造时拼一次（DB 读取在 IO 线程，过滤在 Dispatchers.Default）。 */
+    private val searchBlob: String = buildString {
+        append(title.orEmpty().lowercase()).append('\n')
+        append(titleJpn.orEmpty().lowercase()).append('\n')
+        for (tag in tags) {
+            append(tag.key.lowercase()).append('\n')
+            append(tag.name.lowercase()).append('\n')
         }
     }
 
@@ -52,6 +62,9 @@ data class LibraryItem(
 }
 
 data class TagStat(val tag: TagRef, val count: Int)
+
+private fun firstNonBlank(vararg values: String?): String? =
+    values.firstOrNull { !it.isNullOrBlank() }
 
 /**
  * 检索条件：

@@ -11,11 +11,16 @@ import com.whightepapher.ehlocal.core.LibraryQuery
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.CoverStore
 import com.whightepapher.ehlocal.data.LibraryStats
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -48,17 +53,32 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _safTree = MutableStateFlow(repository.settings.treeUri)
     val safTree: StateFlow<String?> = _safTree.asStateFlow()
 
+    /** 搜索框输入 150ms 后才参与过滤：敲字不会每一下都重算 1713 条。 */
+    @OptIn(FlowPreview::class)
+    private val debouncedQuery = _query.debounce(150).distinctUntilChanged()
+
+    /**
+     * 过滤在 Dispatchers.Default 上算（搜索串已在 [LibraryItem] 构造时拼好），
+     * 结果去重后再进 UI，避免等价结果把整个网格刷一遍。
+     */
     val filtered: StateFlow<List<LibraryItem>> =
-        combine(items, _query, _categories, _tags) { all, query, categories, tags ->
+        combine(items, debouncedQuery, _categories, _tags) { all, query, categories, tags ->
             LibraryQuery.apply(all, LibraryFilter(query, categories, tags))
-        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+        }
+            .flowOn(Dispatchers.Default)
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     val tagStats: StateFlow<Map<String, List<TagStat>>> = items
         .map { LibraryQuery.tagCounts(it) }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
 
     val categoryCounts: StateFlow<List<Pair<String, Int>>> = items
         .map { LibraryQuery.categoryCounts(it) }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     init {
