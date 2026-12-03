@@ -220,4 +220,4 @@ cd android && ./gradlew --no-daemon assembleRelease
 | `258b351` | 性能：菜单外提到屏幕级、封面状态单例、派生字符串预计算（42% → 0.58% 掉帧） |
 | `2083629` | 温和抓取：增量 + 熔断 + 冷却 + 断点续传，错误可读，增量扫描 |
 | `890a28d` | 离线导入：从 `eh.db` / JSON 导入标签与类型，零网络 |
-| `e90a685` | 一键导出 CBZ：长按打包整本，STORED 流式写、ComicInfo.xml、进度/取消/覆盖 |
+| `ac20384` | 一键导出 CBZ：长按打包整本，STORED 流式写、ComicInfo.xml、进度/取消/覆盖 |
