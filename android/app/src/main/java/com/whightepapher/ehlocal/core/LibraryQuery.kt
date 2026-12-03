@@ -34,6 +34,9 @@ data class LibraryItem(
 
     val hasTags: Boolean get() = tagState == TAG_OK
 
+    /** 没有 `.ehviewer` 的书拿不到 token，永远拉不到标签 —— 列表里要标出来。 */
+    val hasToken: Boolean = !token.isNullOrBlank()
+
     val webUrl: String? = firstNonBlank(token)?.let { "https://e-hentai.org/g/$gid/$it/" }
 
     /** 检索用小写串，构造时拼一次（DB 读取在 IO 线程，过滤在 Dispatchers.Default）。 */

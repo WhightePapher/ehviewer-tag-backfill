@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.data.AppSettings
 import java.util.Locale
+import kotlin.math.ceil
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -49,6 +50,13 @@ fun SettingsScreen(
     val rootPath by viewModel.rootPath.collectAsStateWithLifecycle()
     val proxy by viewModel.proxy.collectAsStateWithLifecycle()
     val safTree by viewModel.safTree.collectAsStateWithLifecycle()
+    val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val cooldownUntil by viewModel.cooldownUntil.collectAsStateWithLifecycle()
+    val cooldownMinutes = if (cooldownUntil > System.currentTimeMillis()) {
+        ceil((cooldownUntil - System.currentTimeMillis()) / 60_000.0).toInt().coerceAtLeast(1)
+    } else {
+        0
+    }
 
     var rootDraft by rememberSaveable(rootPath) { mutableStateOf(rootPath) }
     var proxyDraft by rememberSaveable(proxy) { mutableStateOf(proxy) }
@@ -99,8 +107,7 @@ fun SettingsScreen(
                 placeholder = { Text(AppSettings.DEFAULT_PROXY) },
             )
             Text(
-                "留空 = 直连。开着 Clash 的 TUN 模式时直连就能访问 e-hentai；" +
-                    "分应用代理模式则填 http://127.0.0.1:7897。",
+                AppSettings.PROXY_HINT,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -138,6 +145,32 @@ fun SettingsScreen(
                 OutlinedButton(onClick = onPickSaf) { Text("目录授权 (SAF)") }
                 if (safTree != null) {
                     TextButton(onClick = viewModel::clearSaf) { Text("清除 SAF") }
+                }
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+            Text("本地库", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "共 ${stats.total} 本；无 token：${stats.missingToken} 本（无法获取标签）",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Text(
+                "无 token 的目录下没有 .ehviewer（手工拷进来的），拿不到 gid/token 就永远没有标签。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (cooldownMinutes > 0) {
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
+                    Text(
+                        "限流冷却中：还需 $cooldownMinutes 分钟（不会发请求）",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                    TextButton(onClick = viewModel::clearCooldown) { Text("清除冷却") }
                 }
             }
 

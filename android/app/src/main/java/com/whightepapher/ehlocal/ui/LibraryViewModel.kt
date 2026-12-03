@@ -11,6 +11,7 @@ import com.whightepapher.ehlocal.core.LibraryQuery
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.CoverStore
 import com.whightepapher.ehlocal.data.LibraryStats
+import com.whightepapher.ehlocal.data.ScanState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -33,6 +34,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val stats: StateFlow<LibraryStats> = repository.stats
     val scanState = repository.scanState
     val fetchState = repository.fetchState
+    val cooldownUntil = repository.cooldownUntil
     val covers: CoverStore = repository.covers
 
     private val _query = MutableStateFlow("")
@@ -125,6 +127,16 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelFetch() {
         repository.cancelFetch()
+    }
+
+    fun clearCooldown() {
+        repository.clearCooldown()
+    }
+
+    /** 冷启动：先用数据库缓存秒开列表，再后台增量补扫新增/变化的目录。 */
+    fun autoScan() {
+        if (repository.scanState.value is ScanState.Running) return
+        viewModelScope.launch { repository.scan(incremental = true) }
     }
 
     fun saveSettings(rootPath: String, proxy: String) {

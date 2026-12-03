@@ -15,6 +15,9 @@ data class ScanOutcome(
     val presentDirnames: List<String>,
     val records: List<ScannedRecord>,
     val skipped: Int,
+    val unchanged: Int = 0,
+    /** v1 旧行只补记 mtime 的目录。 */
+    val stampedMtimes: Map<String, Long> = emptyMap(),
     val elapsedMs: Long,
     val root: String,
 )
@@ -53,6 +56,7 @@ class LibraryDb(context: Context) :
                 tags        TEXT,
                 tag_state   INTEGER NOT NULL DEFAULT 0,
                 tag_error   TEXT,
+                dir_mtime   INTEGER NOT NULL DEFAULT 0,
                 updated_at  INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent()
@@ -62,7 +66,10 @@ class LibraryDb(context: Context) :
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        // 只有 v1；未来版本在这里做迁移
+        // v2：记住每个目录的 mtime，冷启动只补扫新增/变化的目录
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE galleries ADD COLUMN dir_mtime INTEGER NOT NULL DEFAULT 0")
+        }
     }
 
     /** 写入扫描结果，并按「当前目录清单」清掉已被删除的条目。返回 (新增/更新数, 删除数)。 */
@@ -78,6 +85,7 @@ class LibraryDb(context: Context) :
                     put("pages", record.pages)
                     put("source", record.source)
                     put("cover", record.cover)
+                    put("dir_mtime", record.dirMtime)
                 }
                 val updated = db.update("galleries", values, "dirname = ?", arrayOf(record.dirname))
                 if (updated == 0) {
@@ -243,12 +251,36 @@ class LibraryDb(context: Context) :
         return out
     }
 
+    /** 数据库里已有记录、只是 mtime 未知：只补记 mtime，不碰其它列。 */
+    fun stampMtimes(stamps: Map<String, Long>) {
+        if (stamps.isEmpty()) return
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for ((dirname, mtime) in stamps) {
+                db.execSQL("UPDATE galleries SET dir_mtime = ? WHERE dirname = ?", arrayOf(mtime, dirname))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /** dirname → 上次扫描时的目录 mtime（增量扫描的缓存）。 */
+    fun scanSnapshots(): Map<String, Long> {
+        val out = HashMap<String, Long>()
+        readableDatabase.rawQuery("SELECT dirname, dir_mtime FROM galleries", null).use { cursor ->
+            while (cursor.moveToNext()) out[cursor.getString(0)] = cursor.getLong(1)
+        }
+        return out
+    }
+
     fun clearAll() {
         writableDatabase.execSQL("DELETE FROM galleries")
     }
 
     companion object {
         private const val DB_NAME = "ehlocal.db"
-        private const val DB_VERSION = 1
+        private const val DB_VERSION = 2
     }
 }

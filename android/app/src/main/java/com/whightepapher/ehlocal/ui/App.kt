@@ -29,7 +29,6 @@ private const val SCREEN_SETTINGS = "settings"
 fun EhlocalRoot() {
     val viewModel: LibraryViewModel = viewModel()
     val context = LocalContext.current
-    val stats by viewModel.stats.collectAsStateWithLifecycle()
     val safTree by viewModel.safTree.collectAsStateWithLifecycle()
 
     var screen by rememberSaveable { mutableStateOf(SCREEN_LIBRARY) }
@@ -97,11 +96,10 @@ fun EhlocalRoot() {
 
     val pickSaf: () -> Unit = { safLauncher.launch(null) }
 
-    // 首次授权后自动全量扫描一次（数据库为空时）
-    LaunchedEffect(storageGranted, stats.total) {
-        if (storageGranted && stats.total == 0) {
-            viewModel.scan(incremental = false)
-        }
+    // 冷启动：列表先用数据库缓存秒开，再后台增量补扫（只处理新增 / mtime 变化的目录）。
+    // 数据库为空时 knownMtimes 为空，等价于全量，所以第一次装机也能扫全。
+    LaunchedEffect(storageGranted) {
+        if (storageGranted) viewModel.autoScan()
     }
 
     when (screen) {

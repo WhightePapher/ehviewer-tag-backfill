@@ -5,6 +5,7 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import kotlin.random.Random
 
 /** gdata 返回的元数据（只保留本 App 用得到的字段）。 */
 data class GalleryMeta(
@@ -42,13 +43,30 @@ data class GdataResponse(
 )
 
 data class BatchProgress(
+    /** 本次已处理的请求数（不是整库数）。 */
     val done: Int,
+    /** 本次计划数，最多 [GdataBatcher.MAX_PER_RUN]。 */
     val total: Int,
     val ok: Int,
     val failed: Int,
     val batch: Int,
     val batches: Int,
     val message: String?,
+)
+
+/** 一次「更新标签」的总结。 */
+data class GdataRunResult(
+    val results: Map<Long, MetaResult>,
+    val ok: Int,
+    val failed: Int,
+    /** 真正发过请求的条数（含失败的）。 */
+    val attempted: Int,
+    /** 本轮没轮到的条数（单次上限 200 之外的，或熔断时剩下的）。 */
+    val remaining: Int,
+    val aborted: Boolean,
+    val abortMessage: String?,
+    /** 被限流时记下的 cooldownUntil（epoch millis）。 */
+    val cooldownUntil: Long?,
 )
 
 object GdataProtocol {
@@ -75,9 +93,9 @@ object GdataProtocol {
         return sb.toString()
     }
 
-    fun parseResponse(body: String): GdataResponse {
+    fun parseResponse(body: String, httpCode: Int = 200): GdataResponse {
         val root = Json.parseOrNull(body)
-            ?: return GdataResponse(emptyMap(), emptyMap(), "响应不是合法 JSON")
+            ?: return GdataResponse(emptyMap(), emptyMap(), ErrorText.fromHttp(httpCode, body))
         val obj = Json.obj(root)
         val topError = Json.string(obj["error"])
         val metas = LinkedHashMap<Long, GalleryMeta>()
@@ -126,17 +144,23 @@ object GdataProtocol {
 }
 
 /**
- * 按 25 个一批拉 gdata，批次之间 sleep；语义对齐 ehbackfill.py 的 fetch_all：
- *  - 已经拿到的 gid 不重复请求（断点续跑）
- *  - 单批失败只影响这一批，结果按 gid 记 Failed
- *  - HTTP 429/5xx 退避重试
+ * 温和模式（上一轮整库重跑被 e-hentai 封了 8 小时，所以策略也一起改了）：
+ *  - 25 个一批，批间隔 2.0s + 0~300ms 随机抖动（不是固定 1.2s）
+ *  - 连续 3 批失败 → 熔断，不再发请求
+ *  - 任意响应体里出现 `banned` → 立刻停，解析 `The ban expires in ...` 记冷却期
+ *  - 单次最多 [MAX_PER_RUN] 本；剩下的留给下一次点击
+ *  - 只请求调用方给的 targets（断点续传在数据库层做：只取 tag_state=0 且 token 非空）
  */
 class GdataBatcher(
     private val transport: HttpTransport,
     private val batchSize: Int = GdataProtocol.MAX_BATCH,
-    private val delayMillis: Long = 1_200L,
+    private val delayMillis: Long = DEFAULT_DELAY_MS,
+    private val jitterMillis: Long = DEFAULT_JITTER_MS,
     private val maxRetriesPerBatch: Int = 2,
+    private val maxConsecutiveFailedBatches: Int = DEFAULT_MAX_CONSECUTIVE_FAILURES,
     private val sleeper: (Long) -> Unit = { Thread.sleep(it) },
+    private val jitter: () -> Long = { Random.nextLong(jitterMillis + 1) },
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
 
     fun pending(targets: List<FetchTarget>, alreadyFetched: Set<Long>): List<FetchTarget> =
@@ -144,38 +168,67 @@ class GdataBatcher(
 
     fun run(
         targets: List<FetchTarget>,
+        limit: Int = MAX_PER_RUN,
         onProgress: (BatchProgress) -> Unit = {},
         onBatch: (Map<Long, MetaResult>) -> Unit = {},
         shouldContinue: () -> Boolean = { true },
-    ): Map<Long, MetaResult> {
+    ): GdataRunResult {
+        val capped = if (limit in 1 until targets.size) targets.subList(0, limit).toList() else targets
         val collected = LinkedHashMap<Long, MetaResult>()
-        if (targets.isEmpty()) return collected
-        val chunks = targets.chunked(batchSize.coerceAtLeast(1))
-        val total = targets.size
+        if (capped.isEmpty()) {
+            return GdataRunResult(collected, 0, 0, 0, 0, false, null, null)
+        }
+
+        val chunks = capped.chunked(batchSize.coerceAtLeast(1))
         var ok = 0
         var failed = 0
+        var attempted = 0
+        var consecutiveFailures = 0
+        var aborted = false
+        var abortMessage: String? = null
+        var cooldownUntil: Long? = null
 
         for ((index, chunk) in chunks.withIndex()) {
-            if (!shouldContinue()) break
+            if (!shouldContinue()) {
+                aborted = true
+                abortMessage = "已取消"
+                break
+            }
+
             var attempt = 0
+            var batchError: String? = null
             var metas: Map<Long, GalleryMeta> = emptyMap()
             var failures: Map<Long, String> = emptyMap()
-            var batchError: String? = null
             var status = 0
+            var lastBody = ""
+            var banned = false
 
             while (true) {
                 attempt++
+                var networkError: String? = null
                 val response = try {
                     transport.post(GdataProtocol.API_URL, GdataProtocol.buildBody(chunk), GdataProtocol.headers())
                 } catch (e: Exception) {
-                    HttpResponse(0, e.message ?: e.javaClass.simpleName)
+                    networkError = ErrorText.fromThrowable(e)
+                    null
                 }
-                status = response.code
-                batchError = if (response.code == 200) null else "HTTP ${response.code}"
+                status = response?.code ?: 0
+                lastBody = response?.body.orEmpty()
+                batchError = null
                 metas = emptyMap()
                 failures = emptyMap()
-                if (batchError == null) {
-                    val parsed = GdataProtocol.parseResponse(response.body)
+
+                if (networkError != null) {
+                    batchError = networkError
+                } else if (status !in 200..299) {
+                    batchError = ErrorText.fromHttp(status, lastBody)
+                    banned = BanNotice.isBanned(lastBody)
+                } else if (BanNotice.isBanned(lastBody)) {
+                    // 限流页是 HTTP 200 的 HTML，必须按 banned 处理，不能当普通失败重试。
+                    banned = true
+                    batchError = ErrorText.fromHttp(status, lastBody)
+                } else {
+                    val parsed = GdataProtocol.parseResponse(lastBody, status)
                     if (parsed.error != null) {
                         batchError = parsed.error
                     } else {
@@ -183,11 +236,21 @@ class GdataBatcher(
                         failures = parsed.failures
                     }
                 }
+
+                if (banned) break
                 val retryable = batchError != null &&
                     (status == 0 || status == 429 || status >= 500) &&
                     attempt <= maxRetriesPerBatch
                 if (!retryable) break
                 sleeper(if (status == 429) delayMillis * 3 else delayMillis * 2)
+            }
+
+            if (banned) {
+                // 不是书的错：这一批不标失败，保持 pending，冷却结束/换 IP 后还能续跑。
+                cooldownUntil = clock() + (BanNotice.cooldownMillis(lastBody) ?: BanNotice.DEFAULT_COOLDOWN_MS)
+                abortMessage = "响应含 banned，已停止：$batchError"
+                aborted = true
+                break
             }
 
             val batchResult = LinkedHashMap<Long, MetaResult>()
@@ -196,7 +259,9 @@ class GdataBatcher(
                     batchResult[target.gid] = MetaResult.Failed(batchError)
                     failed++
                 }
+                consecutiveFailures++
             } else {
+                consecutiveFailures = 0
                 for (target in chunk) {
                     val meta = metas[target.gid]
                     if (meta != null) {
@@ -209,11 +274,12 @@ class GdataBatcher(
                 }
             }
             collected.putAll(batchResult)
+            attempted += chunk.size
             onBatch(batchResult)
             onProgress(
                 BatchProgress(
-                    done = ok + failed,
-                    total = total,
+                    done = attempted,
+                    total = capped.size,
                     ok = ok,
                     failed = failed,
                     batch = index + 1,
@@ -221,13 +287,42 @@ class GdataBatcher(
                     message = batchError,
                 )
             )
-            if (index < chunks.size - 1 && shouldContinue()) sleeper(delayMillis)
+
+            if (consecutiveFailures >= maxConsecutiveFailedBatches) {
+                aborted = true
+                abortMessage = "连续 $consecutiveFailures 批失败，已停止：$batchError"
+                break
+            }
+            if (index < chunks.lastIndex && shouldContinue()) sleeper(nextDelay())
         }
-        return collected
+
+        return GdataRunResult(
+            results = collected,
+            ok = ok,
+            failed = failed,
+            attempted = attempted,
+            remaining = (targets.size - attempted).coerceAtLeast(0),
+            aborted = aborted,
+            abortMessage = abortMessage,
+            cooldownUntil = cooldownUntil,
+        )
+    }
+
+    private fun nextDelay(): Long {
+        if (jitterMillis <= 0) return delayMillis
+        return delayMillis + jitter().coerceIn(0L, jitterMillis)
+    }
+
+    companion object {
+        const val DEFAULT_DELAY_MS = 2_000L
+        const val DEFAULT_JITTER_MS = 300L
+        const val DEFAULT_MAX_CONSECUTIVE_FAILURES = 3
+
+        /** 一次点击最多抓 200 本：日常增量只有新下的几本，不会触发限流。 */
+        const val MAX_PER_RUN = 200
     }
 }
-
-/** 直连 / 可选 HTTP 代理（默认 `http://127.0.0.1:7897`，即 Clash 的混合端口）。 */
+/** 直连 / 可选 HTTP 代理（不填端口的写法按 7890 = Clash Meta 混合端口处理）。 */
 class HttpUrlConnectionTransport(
     proxyUrl: String? = null,
     private val connectTimeoutMillis: Int = 30_000,
@@ -263,7 +358,7 @@ class HttpUrlConnectionTransport(
             return try {
                 val uri = java.net.URI(normalized)
                 val host = uri.host ?: return null
-                val port = if (uri.port > 0) uri.port else 7897
+                val port = if (uri.port > 0) uri.port else 7890
                 Proxy(Proxy.Type.HTTP, InetSocketAddress(host, port))
             } catch (_: Exception) {
                 null

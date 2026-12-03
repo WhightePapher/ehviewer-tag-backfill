@@ -79,16 +79,81 @@ class FileLibraryScanTest {
     }
 
     @Test
-    fun `incremental scan skips known dirnames but still reports them`() {
+    fun `incremental scan parses only new or mtime changed directories`() {
         val root = temp.newFolder("download2")
-        writeSpiderV2(File(root, "1111111-A"), 1111111, "t1", 5)
-        writeSpiderV2(File(root, "2222222-B"), 2222222, "t2", 6)
+        val a = File(root, "1111111-A")
+        val b = File(root, "2222222-B")
+        writeSpiderV2(a, 1111111, "t1", 5)
+        writeSpiderV2(b, 2222222, "t2", 6)
+        val mtimeA = a.lastModified()
+        val mtimeB = b.lastModified()
 
-        val result = FileLibraryScan.scan(root, known = setOf("1111111-A"))
+        // B 目录内容变了（mtime 也变），A 没变
+        writeSpiderV2(b, 2222222, "t2new", 9)
+        b.setLastModified(mtimeB + 60_000)
+
+        val progress = ArrayList<Pair<Int, Int>>()
+        val result = FileLibraryScan.scan(
+            root,
+            knownMtimes = mapOf("1111111-A" to mtimeA, "2222222-B" to mtimeB),
+        ) { done, total -> progress.add(done to total) }
 
         assertEquals(listOf("1111111-A", "2222222-B"), result.presentDirnames)
-        assertEquals(1, result.records.size)
-        assertEquals("2222222-B", result.records[0].dirname)
+        assertEquals(listOf("2222222-B"), result.records.map { it.dirname })
+        assertEquals("t2new", result.records.single().token)
+        assertEquals(1, result.unchanged)
+        assertEquals(listOf(1 to 1), progress)
+    }
+
+    @Test
+    fun `incremental scan with nothing changed reads no spider files and reports no progress`() {
+        val root = temp.newFolder("download4")
+        val a = File(root, "1111111-A")
+        val b = File(root, "2222222-B")
+        writeSpiderV2(a, 1111111, "t1", 5)
+        writeSpiderV2(b, 2222222, "t2", 6)
+        var callbacks = 0
+        val result = FileLibraryScan.scan(
+            root,
+            knownMtimes = mapOf("1111111-A" to a.lastModified(), "2222222-B" to b.lastModified()),
+        ) { _, _ -> callbacks++ }
+
+        assertEquals(0, result.records.size)
+        assertEquals(2, result.unchanged)
+        assertEquals(0, callbacks)
+        assertEquals(2, result.presentDirnames.size)
+    }
+
+    @Test
+    fun `v1 rows with unknown mtime get stamped without re-parsing the whole library`() {
+        val root = temp.newFolder("download6")
+        val a = File(root, "1111111-A")
+        writeSpiderV2(a, 1111111, "t1", 5)
+        var callbacks = 0
+
+        val result = FileLibraryScan.scan(root, knownMtimes = mapOf("1111111-A" to 0L)) { _, _ -> callbacks++ }
+
+        assertEquals(0, result.records.size)
+        assertEquals(1, result.unchanged)
+        assertEquals(0, callbacks)
+        assertEquals(a.lastModified(), result.stampedMtimes["1111111-A"])
+    }
+
+    @Test
+    fun `new directory is parsed in incremental mode`() {
+        val root = temp.newFolder("download5")
+        val a = File(root, "1111111-A")
+        writeSpiderV2(a, 1111111, "t1", 5)
+        val mtimeA = a.lastModified()
+        val fresh = File(root, "2222222-New")
+        writeSpiderV2(fresh, 2222222, "t2", 6)
+
+        val result = FileLibraryScan.scan(root, knownMtimes = mapOf("1111111-A" to mtimeA))
+
+        assertEquals(listOf("2222222-New"), result.records.map { it.dirname })
+        assertEquals(1, result.unchanged)
+        assertEquals(2222222L, result.records.single().gid)
+        assertEquals(fresh.lastModified(), result.records.single().dirMtime)
     }
 
     @Test

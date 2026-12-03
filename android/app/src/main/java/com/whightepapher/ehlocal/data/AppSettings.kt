@@ -2,7 +2,7 @@ package com.whightepapher.ehlocal.data
 
 import android.content.Context
 
-/** 轻量设置：下载根目录 / 可选 HTTP 代理 / SAF 目录授权。 */
+/** 轻量设置：下载根目录 / 可选 HTTP 代理 / SAF 目录授权 / 限流冷却期。 */
 class AppSettings(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -24,6 +24,18 @@ class AppSettings(context: Context) {
             prefs.edit().apply { if (value.isNullOrBlank()) remove(KEY_TREE) else putString(KEY_TREE, value) }.apply()
         }
 
+    /**
+     * 被 e-hentai 限流后的冷却截止时间（epoch millis，0 = 没有冷却）。
+     * 从限流页的 `The ban expires in X hours Y minutes` 解析出来，冷却期内一个请求都不发。
+     */
+    var cooldownUntil: Long
+        get() = prefs.getLong(KEY_COOLDOWN, 0L)
+        set(value) = prefs.edit().putLong(KEY_COOLDOWN, value.coerceAtLeast(0L)).apply()
+
+    fun clearCooldown() {
+        prefs.edit().remove(KEY_COOLDOWN).apply()
+    }
+
     /** 有 SAF 目录授权时优先走 SAF（用户拒绝了「所有文件访问」时的回退路径）。 */
     val useSaf: Boolean get() = !treeUri.isNullOrBlank()
 
@@ -32,8 +44,15 @@ class AppSettings(context: Context) {
         private const val KEY_ROOT = "root_path"
         private const val KEY_PROXY = "proxy"
         private const val KEY_TREE = "tree_uri"
+        private const val KEY_COOLDOWN = "cooldown_until"
 
         const val DEFAULT_ROOT = "/sdcard/EHViewer/download"
-        const val DEFAULT_PROXY = "http://127.0.0.1:7897"
+
+        /** Clash Meta / Clash for Android 的混合端口。 */
+        const val DEFAULT_PROXY = "http://127.0.0.1:7890"
+
+        const val PROXY_HINT =
+            "Clash Meta / Clash for Android 一般是 http://127.0.0.1:7890；" +
+                "Clash Verge / 部分电脑客户端是 7897。留空 = 直连。"
     }
 }

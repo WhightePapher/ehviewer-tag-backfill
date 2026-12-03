@@ -82,6 +82,7 @@ import com.whightepapher.ehlocal.data.FetchState
 import com.whightepapher.ehlocal.data.LibraryStats
 import com.whightepapher.ehlocal.data.Opener
 import com.whightepapher.ehlocal.data.ScanState
+import kotlin.math.ceil
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -100,6 +101,7 @@ fun LibraryScreen(
     val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
     val fetchState by viewModel.fetchState.collectAsStateWithLifecycle()
+    val cooldownUntil by viewModel.cooldownUntil.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var sheetNamespace by remember { mutableStateOf<String?>(null) }
@@ -126,6 +128,10 @@ fun LibraryScreen(
                 item.webUrl?.let { clipboard.setText(AnnotatedString(it)) }
                 toast(context, "已复制 e 站链接")
             },
+            onCopyGid = { item ->
+                clipboard.setText(AnnotatedString(item.gid.toString()))
+                toast(context, "已复制 gid ${item.gid}")
+            },
             onLongPress = { item, anchor ->
                 menuAnchor = anchor
                 menuTarget = item
@@ -134,6 +140,14 @@ fun LibraryScreen(
     }
 
     val namespaces = remember(tagStats) { tagStats.keys.toList() }
+
+    // 冷却期内点「更新标签」只弹提示：状态里已经是 Cooldown，这里补一句 toast。
+    LaunchedEffect(fetchState) {
+        val state = fetchState
+        if (state is FetchState.Cooldown) {
+            toast(context, "上次被限流，还需等待 ${state.remainingMinutes} 分钟")
+        }
+    }
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -171,6 +185,7 @@ fun LibraryScreen(
                     stats = stats,
                     scanState = scanState,
                     fetchState = fetchState,
+                    cooldownUntil = cooldownUntil,
                     onUpdateTags = { viewModel.updateTags(includeFailed = false) },
                     onRetryFailed = { viewModel.updateTags(includeFailed = true) },
                     onCancel = viewModel::cancelFetch,
@@ -305,6 +320,7 @@ private class CardActions(
     val onOpen: (LibraryItem) -> Unit,
     val onCopyPath: (LibraryItem) -> Unit,
     val onCopyUrl: (LibraryItem) -> Unit,
+    val onCopyGid: (LibraryItem) -> Unit,
     val onLongPress: (LibraryItem, IntOffset) -> Unit,
 )
 
@@ -340,10 +356,12 @@ private fun StatusBar(
     stats: LibraryStats,
     scanState: ScanState,
     fetchState: FetchState,
+    cooldownUntil: Long,
     onUpdateTags: () -> Unit,
     onRetryFailed: () -> Unit,
     onCancel: () -> Unit,
 ) {
+    val coolingMinutes = remainingMinutes(cooldownUntil)
     Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(
@@ -358,7 +376,7 @@ private fun StatusBar(
             when (val running = fetchState) {
                 is FetchState.Running -> {
                     Text(
-                        "${running.done}/${running.total}",
+                        "本次 ${running.done}/${running.total}",
                         style = MaterialTheme.typography.labelMedium,
                     )
                     TextButton(onClick = onCancel) { Text("取消") }
@@ -368,19 +386,37 @@ private fun StatusBar(
             }
         }
 
+        if (coolingMinutes > 0) {
+            Text(
+                "上次被限流，还需等待 $coolingMinutes 分钟（冷却期内不会发任何请求）",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
         when (val state = scanState) {
             is ScanState.Running -> {
                 val percent = if (state.total > 0) state.done.toFloat() / state.total else 0f
                 LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth())
                 Text(
-                    if (state.total > 0) "扫描 ${state.done}/${state.total}" else "扫描中…",
+                    if (state.total > 0) {
+                        "增量补扫 ${state.done}/${state.total}（只处理新增 / 变化的目录）"
+                    } else {
+                        "核对目录中…"
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
 
             is ScanState.Done -> Text(
-                "扫描完成：处理 ${state.scanned} 个目录，跳过 ${state.skipped} 个，耗时 ${state.elapsedMs / 1000} 秒",
+                buildString {
+                    append(if (state.incremental) "增量扫描完成：" else "全量扫描完成：")
+                    append("共 ${state.totalDirs} 个目录，处理 ${state.scanned} 个")
+                    if (state.unchanged > 0) append("，未变化 ${state.unchanged} 个")
+                    if (state.skipped > 0) append("，跳过 ${state.skipped} 个")
+                    append("，耗时 ${state.elapsedMs / 1000} 秒")
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -399,20 +435,58 @@ private fun StatusBar(
                 val percent = if (state.total > 0) state.done.toFloat() / state.total else 0f
                 LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth())
                 Text(
-                    buildString {
-                        append("标签 ${state.done}/${state.total}（成功 ${state.ok}，失败 ${state.failed}")
-                        state.message?.let { append("，$it") }
-                        append("）")
-                    },
+                    "本次 ${state.done}/${state.total}（成功 ${state.ok}，失败 ${state.failed}）",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                state.message?.let { message ->
+                    Text(
+                        "最近错误：$message",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
-            is FetchState.Done -> Text(
-                "标签更新完成：成功 ${state.ok}，失败 ${state.failed}",
+            is FetchState.Done -> Column {
+                if (state.attempted == 0 && state.remaining == 0 && !state.aborted) {
+                    Text(
+                        "没有待更新的标签（已成功的不会重发）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(
+                        "标签更新完成：成功 ${state.ok}，失败 ${state.failed}" +
+                            if (state.aborted) "（已停止）" else "",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (state.remaining > 0) {
+                        Text(
+                            "本次已处理 ${state.attempted} 本，还有 ${state.remaining} 本未抓，稍后再点一次",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                state.message?.let { message ->
+                    Text(
+                        "停止原因：$message",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.error,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            is FetchState.Cooldown -> Text(
+                "上次被限流，还需等待 ${state.remainingMinutes} 分钟，本次一个请求都没发",
                 style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                color = MaterialTheme.colorScheme.error,
             )
 
             is FetchState.Failed -> Text(
@@ -430,6 +504,11 @@ private fun StatusBar(
             }
         }
     }
+}
+
+private fun remainingMinutes(until: Long, now: Long = System.currentTimeMillis()): Int {
+    if (until <= now) return 0
+    return ceil((until - now) / 60_000.0).toInt().coerceAtLeast(1)
 }
 
 @Composable
@@ -476,11 +555,26 @@ private fun GalleryCard(
                 onLongClick = { actions.onLongPress(item, anchor.position) },
             ),
     ) {
-        CoverThumb(
-            item = item,
-            covers = covers,
-            modifier = Modifier.fillMaxWidth().aspectRatio(0.72f),
-        )
+        Box {
+            CoverThumb(
+                item = item,
+                covers = covers,
+                modifier = Modifier.fillMaxWidth().aspectRatio(0.72f),
+            )
+            if (!item.hasToken) {
+                Text(
+                    "无 token",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onError,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(MaterialTheme.colorScheme.error.copy(alpha = 0.9f))
+                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+        }
 
         Column(Modifier.padding(8.dp)) {
             Text(
@@ -565,6 +659,10 @@ private fun GalleryMenu(item: LibraryItem, onDismiss: () -> Unit, actions: CardA
             text = { Text("复制 e 站链接") },
             enabled = item.webUrl != null,
             onClick = { onDismiss(); actions.onCopyUrl(item) },
+        )
+        DropdownMenuItem(
+            text = { Text("复制 gid") },
+            onClick = { onDismiss(); actions.onCopyGid(item) },
         )
         DropdownMenuItem(
             text = { Text("用图片查看器打开") },

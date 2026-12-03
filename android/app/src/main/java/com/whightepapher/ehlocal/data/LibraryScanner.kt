@@ -19,14 +19,14 @@ class LibraryScanner(private val context: Context) {
 
     fun scan(
         settings: AppSettings,
-        knownDirnames: Set<String>,
+        knownMtimes: Map<String, Long>,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): ScanOutcome {
         val tree = settings.treeUri
         return if (tree != null) {
-            scanSaf(Uri.parse(tree), knownDirnames, onProgress)
+            scanSaf(Uri.parse(tree), knownMtimes, onProgress)
         } else {
-            scanFileSystem(File(settings.rootPath), knownDirnames, onProgress)
+            scanFileSystem(File(settings.rootPath), knownMtimes, onProgress)
         }
     }
 
@@ -34,7 +34,7 @@ class LibraryScanner(private val context: Context) {
 
     private fun scanFileSystem(
         root: File,
-        known: Set<String>,
+        known: Map<String, Long>,
         onProgress: (Int, Int) -> Unit,
     ): ScanOutcome {
         if (!root.isDirectory) throw IOException("下载根目录不存在或无法读取：${root.absolutePath}")
@@ -43,6 +43,8 @@ class LibraryScanner(private val context: Context) {
             presentDirnames = result.presentDirnames,
             records = result.records,
             skipped = result.skipped,
+            unchanged = result.unchanged,
+            stampedMtimes = result.stampedMtimes,
             elapsedMs = result.elapsedMs,
             root = root.absolutePath,
         )
@@ -52,7 +54,7 @@ class LibraryScanner(private val context: Context) {
 
     private fun scanSaf(
         treeUri: Uri,
-        known: Set<String>,
+        known: Map<String, Long>,
         onProgress: (Int, Int) -> Unit,
     ): ScanOutcome {
         val started = System.currentTimeMillis()
@@ -62,27 +64,46 @@ class LibraryScanner(private val context: Context) {
 
         val dirs = tree.listFiles().filter { it.isDirectory }.sortedBy { it.name.orEmpty() }
         val present = ArrayList<String>(dirs.size)
-        val records = ArrayList<ScannedRecord>(dirs.size)
-        var skipped = 0
+        val pending = ArrayList<DocumentFile>(dirs.size)
+        val stamps = HashMap<String, Long>()
+        var unchanged = 0
 
-        dirs.forEachIndexed { index, dir ->
-            val name = dir.name ?: return@forEachIndexed
+        for (dir in dirs) {
+            val name = dir.name ?: continue
             present.add(name)
-            if (name !in known) {
-                val record = try {
-                    readSafRecord(dir, name)
-                } catch (e: Exception) {
-                    null
+            val mtime = dir.lastModified()
+            val cached = known[name]
+            when {
+                cached == null -> pending.add(dir)
+                cached != 0L && cached == mtime -> unchanged++
+                cached == 0L -> {
+                    unchanged++
+                    stamps[name] = mtime
                 }
-                if (record != null) records.add(record) else skipped++
+
+                else -> pending.add(dir)
             }
-            if (index % 5 == 0 || index == dirs.lastIndex) onProgress(index + 1, dirs.size)
+        }
+
+        val records = ArrayList<ScannedRecord>(pending.size)
+        var skipped = 0
+        pending.forEachIndexed { index, dir ->
+            val name = dir.name ?: return@forEachIndexed
+            val record = try {
+                readSafRecord(dir, name)
+            } catch (e: Exception) {
+                null
+            }
+            if (record != null) records.add(record) else skipped++
+            if (index % 5 == 0 || index == pending.lastIndex) onProgress(index + 1, pending.size)
         }
 
         return ScanOutcome(
             presentDirnames = present,
             records = records,
             skipped = skipped,
+            unchanged = unchanged,
+            stampedMtimes = stamps,
             elapsedMs = System.currentTimeMillis() - started,
             root = treeUri.toString(),
         )
@@ -119,6 +140,7 @@ class LibraryScanner(private val context: Context) {
             pages = info?.pages,
             source = if (info != null) SOURCE_EHV else SOURCE_DIRNAME,
             cover = cover,
+            dirMtime = dir.lastModified(),
         )
     }
 
