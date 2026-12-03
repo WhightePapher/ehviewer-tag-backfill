@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- 只把下载库里已有的图片以只读 Uri 借给图片查看器，App 自身不写这里 -->
+    <root-path name="storage" path="/" />
+</paths>

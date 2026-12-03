@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EHLocal</string>
+    <string name="app_desc">只读检索 EhViewer 本地库</string>
+</resources>

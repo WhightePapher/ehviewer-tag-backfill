@@ -99,6 +99,23 @@ EHViewer/download/
 - 不移动、不改名、不重新下载图片
 - 不抓取任何图片内容，只调公开的元数据接口
 
+## 安卓客户端：EHLocal（`android/`）
+
+手机上的**只读**检索器：扫 `/sdcard/EHViewer/download` 里每个子目录的 `.ehviewer`，
+按 E-Hentai `gdata` 补标签，然后按「关键词 / 类型 / 标签」检索，点开直接看原图。
+
+- 不写、不改名、不移动、不删除下载目录里的任何文件；不碰绿e 的数据库
+- 索引和缩略图只存在 App 私有目录
+- Kotlin + Jetpack Compose，minSdk 26 / targetSdk 34，release APK ≈ 1.2 MB
+
+构建与权限说明见 [`android/README.md`](android/README.md)：
+
+```bash
+cd android
+export ANDROID_HOME=/path/to/android-sdk
+./gradlew testDebugUnitTest && ./gradlew assembleRelease
+```
+
 ## License
 
 MIT

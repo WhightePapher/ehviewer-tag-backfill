@@ -3,3 +3,15 @@ __pycache__/
 meta.json
 gallery.json
 *.json.gz
+organize-undo.json
+
+# Android（android/ 子目录）
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+android/app/release/
+*.jks
+*.keystore

@@ -1,0 +1,139 @@
+package com.whightepapher.ehlocal.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.whightepapher.ehlocal.EhlocalApp
+import com.whightepapher.ehlocal.core.LibraryFilter
+import com.whightepapher.ehlocal.core.LibraryItem
+import com.whightepapher.ehlocal.core.LibraryQuery
+import com.whightepapher.ehlocal.core.TagStat
+import com.whightepapher.ehlocal.data.CoverStore
+import com.whightepapher.ehlocal.data.LibraryStats
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+class LibraryViewModel(app: Application) : AndroidViewModel(app) {
+
+    private val repository = (app as EhlocalApp).repository
+
+    val items: StateFlow<List<LibraryItem>> = repository.items
+    val stats: StateFlow<LibraryStats> = repository.stats
+    val scanState = repository.scanState
+    val fetchState = repository.fetchState
+    val covers: CoverStore = repository.covers
+
+    private val _query = MutableStateFlow("")
+    val query: StateFlow<String> = _query.asStateFlow()
+
+    private val _categories = MutableStateFlow<Set<String>>(emptySet())
+    val categories: StateFlow<Set<String>> = _categories.asStateFlow()
+
+    private val _tags = MutableStateFlow<Set<String>>(emptySet())
+    val tags: StateFlow<Set<String>> = _tags.asStateFlow()
+
+    private val _rootPath = MutableStateFlow(repository.settings.rootPath)
+    val rootPath: StateFlow<String> = _rootPath.asStateFlow()
+
+    private val _proxy = MutableStateFlow(repository.settings.proxy)
+    val proxy: StateFlow<String> = _proxy.asStateFlow()
+
+    private val _safTree = MutableStateFlow(repository.settings.treeUri)
+    val safTree: StateFlow<String?> = _safTree.asStateFlow()
+
+    val filtered: StateFlow<List<LibraryItem>> =
+        combine(items, _query, _categories, _tags) { all, query, categories, tags ->
+            LibraryQuery.apply(all, LibraryFilter(query, categories, tags))
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val tagStats: StateFlow<Map<String, List<TagStat>>> = items
+        .map { LibraryQuery.tagCounts(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyMap())
+
+    val categoryCounts: StateFlow<List<Pair<String, Int>>> = items
+        .map { LibraryQuery.categoryCounts(it) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    init {
+        viewModelScope.launch { repository.reload() }
+    }
+
+    fun setQuery(value: String) {
+        _query.value = value
+    }
+
+    /**
+     * 默认「全选」= 空集合（不过滤）。第一次点某个类型时只看这一类，
+     * 再点其它类型就变成多选；全部取消后回到「全选」。
+     */
+    fun toggleCategory(category: String) {
+        val current = _categories.value
+        _categories.value = when {
+            current.isEmpty() -> setOf(category)
+            category in current -> current - category
+            else -> current + category
+        }
+    }
+
+    fun clearCategories() {
+        _categories.value = emptySet()
+    }
+
+    fun toggleTag(key: String) {
+        val current = _tags.value
+        _tags.value = if (key in current) current - key else current + key
+    }
+
+    fun clearTags() {
+        _tags.value = emptySet()
+    }
+
+    fun scan(incremental: Boolean) {
+        viewModelScope.launch { repository.scan(incremental) }
+    }
+
+    fun updateTags(includeFailed: Boolean = false) {
+        viewModelScope.launch { repository.updateTags(includeFailed) }
+    }
+
+    fun cancelFetch() {
+        repository.cancelFetch()
+    }
+
+    fun saveSettings(rootPath: String, proxy: String) {
+        repository.settings.rootPath = rootPath
+        repository.settings.proxy = proxy
+        _rootPath.value = repository.settings.rootPath
+        _proxy.value = repository.settings.proxy
+    }
+
+    fun useSaf(uri: Uri) {
+        repository.useSaf(uri)
+        _safTree.value = uri.toString()
+    }
+
+    fun clearSaf() {
+        repository.clearSaf()
+        _safTree.value = null
+    }
+
+    fun clearThumbnails(onDone: (Long) -> Unit = {}) {
+        viewModelScope.launch {
+            repository.clearThumbnails()
+            onDone(repository.thumbnailCacheBytes())
+        }
+    }
+
+    fun thumbnailCacheBytes(): Long = repository.thumbnailCacheBytes()
+
+    fun pathOf(item: LibraryItem): String =
+        if (item.coverRef?.startsWith("content://") == true) item.dirname
+        else "${repository.settings.rootPath.trimEnd('/')}/${item.dirname}"
+}
