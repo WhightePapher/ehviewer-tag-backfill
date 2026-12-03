@@ -119,3 +119,14 @@ export ANDROID_HOME=/path/to/android-sdk
 ## License
 
 MIT
+
+---
+
+## 安卓 App（EHLocal）
+
+同一个仓库里的 `android/` 是一个只读的安卓检索客户端：直接读 `/sdcard/EHViewer/download`，
+按标签/类型检索，支持从绿e 数据库离线导入标签。
+
+**完整使用与维护文档见 [docs/EHLOCAL.md](docs/EHLOCAL.md)。**
+
+APK 下载：https://github.com/WhightePapher/ehviewer-tag-backfill/tree/artifacts
