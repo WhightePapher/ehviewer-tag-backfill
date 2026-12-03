@@ -74,6 +74,26 @@ class TestParse(unittest.TestCase):
             os.unlink(p)
 
 
+
+    def test_real_file_without_equals_sign(self):
+        """真实 .ehviewer 头部是 `VERSION2`（没有等号），必须能解析。"""
+        import pathlib
+        fx = pathlib.Path(__file__).parent / "fixtures" / "ehviewer_real_v2_1000533.txt"
+        info = eb.parse_ehviewer(str(fx))
+        self.assertIsNotNone(info)
+        self.assertEqual(info["gid"], 1000533)
+        self.assertEqual(info["token"], "5bb16c3617")
+        self.assertEqual(info["pages"], 24)
+
+    def test_real_file_second_sample(self):
+        import pathlib
+        fx = pathlib.Path(__file__).parent / "fixtures" / "ehviewer_real_v2_1038359.txt"
+        info = eb.parse_ehviewer(str(fx))
+        self.assertIsNotNone(info)
+        self.assertEqual(info["gid"], 1038359)
+        self.assertEqual(info["token"], "dbb1da7c70")
+
+
 class TestScan(unittest.TestCase):
     def test_scan(self):
         with tempfile.TemporaryDirectory() as root:
