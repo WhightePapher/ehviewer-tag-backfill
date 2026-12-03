@@ -200,9 +200,15 @@ def fetch_all(gallery: list[dict], cache: dict, proxy: str | None,
 
 # --------------------------------------------------------------------------- write
 
+def _txt(v) -> str:
+    """gdata 返回的是 HTML 转义文本（&#039; 之类），统一还原。"""
+    return html.unescape(v) if isinstance(v, str) else (v or "")
+
+
 def tag_groups(meta: dict) -> dict[str, list[str]]:
     groups: dict[str, list[str]] = {}
     for raw in meta.get("tags") or []:
+        raw = _txt(raw)
         if ":" in raw:
             ns, name = raw.split(":", 1)
         else:
@@ -217,12 +223,13 @@ def comicinfo_xml(rec: dict, meta: dict) -> str:
     artists = groups.get("artist", []) + groups.get("group", [])
     lang = groups.get("language", [])
     iso = LANG_ISO.get(lang[0].lower(), "") if lang else ""
-    title = meta.get("title") or rec.get("dirname", "")
-    title_jpn = meta.get("title_jpn") or ""
+    title = _txt(meta.get("title")) or rec.get("dirname", "")
+    title_jpn = _txt(meta.get("title_jpn"))
     url = "https://e-hentai.org/g/%s/%s/" % (meta.get("gid", rec.get("gid")), meta.get("token", rec.get("token") or ""))
-    summary = "语言: %s\n页数: %s\n评分: %s\n\n标签:\n%s" % (
-        ", ".join(lang) or "-", meta.get("filecount") or rec.get("pages") or "-",
-        meta.get("rating") or "-", "\n".join(all_tags))
+    kind = _txt(meta.get("category")) or ""
+    summary = "类型: %s\n语言: %s\n页数: %s\n\n标签:\n%s" % (
+        kind or "-", ", ".join(lang) or "-",
+        meta.get("filecount") or rec.get("pages") or "-", "\n".join(all_tags))
     e = saxutils.escape
     parts = [
         '<?xml version="1.0" encoding="utf-8"?>',
@@ -233,14 +240,14 @@ def comicinfo_xml(rec: dict, meta: dict) -> str:
         "  <Number>%s</Number>" % e(str(meta.get("gid", ""))),
         "  <Summary>%s</Summary>" % e(summary),
         "  <Writer>%s</Writer>" % e(", ".join(dict.fromkeys(artists))),
-        "  <Publisher>%s</Publisher>" % e(meta.get("uploader") or ""),
-        "  <Genre>%s</Genre>" % e(", ".join(all_tags)),
-        "  <Tags>%s</Tags>" % e(", ".join(all_tags)),
+        "  <Publisher>%s</Publisher>" % e(_txt(meta.get("uploader"))),
+        "  <Genre>%s</Genre>" % e(", ".join(([kind] if kind else []) + all_tags)),
+        "  <Tags>%s</Tags>" % e(", ".join((["type:" + kind.lower()] if kind else []) + all_tags)),
         "  <Web>%s</Web>" % e(url),
         "  <PageCount>%s</PageCount>" % e(str(meta.get("filecount") or rec.get("pages") or "")),
         "  <LanguageISO>%s</LanguageISO>" % e(iso),
         "  <Manga>YesAndRightToLeft</Manga>",
-        "  <Category>%s</Category>" % e(meta.get("category") or ""),
+        "  <Category>%s</Category>" % e(kind),
         "</ComicInfo>",
     ]
     return "\n".join(parts) + "\n"
@@ -259,8 +266,8 @@ def build_index(gallery: list[dict], metas: dict, out_path: str) -> None:
                 ns_count.setdefault(ns, {})[n] = ns_count.setdefault(ns, {}).get(n, 0) + 1
         rows.append({
             "gid": rec["gid"], "dir": rec["dirname"],
-            "title": meta.get("title") or "", "title_jpn": meta.get("title_jpn") or "",
-            "category": meta.get("category") or "", "rating": float(meta.get("rating") or 0),
+            "title": _txt(meta.get("title")), "title_jpn": _txt(meta.get("title_jpn")),
+            "category": _txt(meta.get("category")), "rating": 0,
             "pages": int(meta.get("filecount") or rec.get("pages") or 0),
             "posted": meta.get("posted") or "", "url": "https://e-hentai.org/g/%s/%s/" % (rec["gid"], rec.get("token") or ""),
             "tags": [("%s:%s" % (ns, n)) for ns, names in groups.items() for n in names],
@@ -280,9 +287,11 @@ input{width:100%;max-width:420px;padding:8px 10px;border-radius:6px;border:1px s
 .t{flex:1}.t b{font-weight:600}
 .meta{color:#7d8590;font-size:12px}
 .tag{color:#8ab4f8;font-size:12px;margin-right:8px;cursor:pointer}
+.type{background:#2a3340;border-radius:4px;padding:1px 6px;color:#9fd0ff;font-size:11px}
 </style></head><body>
 <h1>EhViewer 本地库索引 <span class="meta" id="cnt"></span></h1>
 <input id="q" placeholder="搜索标题 / 标签 / 作者…（空格分隔多个关键词，全部命中）">
+<div class="chips" id="types"></div>
 <div class="chips" id="ns"></div>
 <div id="list"></div>
 <script id="data" type="application/json">__DATA__</script>
@@ -297,18 +306,27 @@ Object.keys(ns).sort().forEach(k=>{
   b.onclick=()=>{ active.has(k)?active.delete(k):active.add(k); b.classList.toggle('on'); render(); };
   nsBox.appendChild(b);
 });
+const typeSet=[...new Set(rows.map(r=>r.category).filter(Boolean))].sort();
+const typesBox=document.getElementById('types');
+let activeType=new Set();
+typeSet.forEach(t=>{
+  const b=document.createElement('span'); b.className='chip'; b.textContent=t;
+  b.onclick=()=>{ activeType.has(t)?activeType.delete(t):activeType.add(t); b.classList.toggle('on'); render(); };
+  typesBox.appendChild(b);
+});
 function render(){
   const kw=q.value.trim().toLowerCase().split(/\\s+/).filter(Boolean);
   const out=rows.filter(r=>{
+    if(activeType.size && !activeType.has(r.category)) return false;
     if(active.size && ![...active].every(k=>r.tags.some(t=>t.startsWith(k+':')))) return false;
     if(!kw.length) return true;
     const hay=(r.title+' '+r.title_jpn+' '+r.tags.join(' ')).toLowerCase();
     return kw.every(k=>hay.includes(k));
-  }).sort((a,b)=>b.rating-a.rating);
+  }).sort((a,b)=>(a.category||'').localeCompare(b.category||'') || a.title.localeCompare(b.title));
   cnt.textContent='共 '+rows.length+' 本，筛选出 '+out.length;
   list.innerHTML=out.map(r=>`<div class="card"><div class="gid">${r.gid}</div>
     <div class="t"><b>${esc(r.title)}</b>${r.title_jpn?' <span class="meta">'+esc(r.title_jpn)+'</span>':''}
-    <div class="meta">${esc(r.category)} · ${r.pages} 页 · ★${r.rating.toFixed(1)} · ${esc(r.dir)}</div>
+    <div class="meta"><span class="type">${esc(r.category||'?')}</span> · ${r.pages} 页 · ${esc(r.dir)}</div>
     <div>${r.tags.slice(0,40).map(t=>'<span class="tag" data-t="'+esc(t)+'">'+esc(t)+'</span>').join('')}</div></div></div>`).join('');
   list.querySelectorAll('.tag').forEach(el=>el.onclick=()=>{ q.value=el.dataset.t.split(':')[1]; render(); });
 }
@@ -340,6 +358,128 @@ def write_all(root: str, gallery: list[dict], metas: dict, dry: bool,
         build_index(gallery, metas, idx)
         print("索引页：%s" % idx)
     return wrote, skipped
+
+
+
+# --------------------------------------------------------------------------- organize
+
+def category_of(rec: dict, meta: dict, by: str) -> list[str]:
+    """返回这本书应该落进哪些分类目录（可能多个）。"""
+    if by == "category":
+        return [(_txt(meta.get("category")) or "未分类")]
+    if by == "label":
+        return [rec.get("label") or "未分类"]
+    if by.startswith("namespace:"):
+        ns = by.split(":", 1)[1]
+        return tag_groups(meta).get(ns, []) or ["未分类"]
+    if by.startswith("tag:"):
+        want = by.split(":", 1)[1].lower()
+        hits = [("%s:%s" % (ns, n)) for ns, names in tag_groups(meta).items() for n in names
+                if n.lower() == want]
+        return hits or ["未分类"]
+    return ["未分类"]
+
+
+def _place(src: str, dst: str, mode: str) -> tuple[bool, str]:
+    """把 src 目录放到 dst。返回 (成功, 说明)。"""
+    parent = os.path.dirname(dst)
+    os.makedirs(parent, exist_ok=True)
+    if mode == "move":
+        try:
+            os.rename(src, dst)
+            return True, "moved"
+        except OSError as e:
+            return False, "move 失败（跨分区？）：%s" % e
+    os.makedirs(dst, exist_ok=True)
+    linked = copied = failed = 0
+    for name in sorted(os.listdir(src)):
+        s_path, d_path = os.path.join(src, name), os.path.join(dst, name)
+        if os.path.isdir(s_path):
+            continue
+        if os.path.exists(d_path):
+            continue
+        if mode == "hardlink":
+            try:
+                os.link(s_path, d_path)
+                linked += 1
+                continue
+            except OSError:
+                pass
+        try:
+            with open(s_path, "rb") as fi, open(d_path, "wb") as fo:
+                while True:
+                    chunk = fi.read(1 << 20)
+                    if not chunk:
+                        break
+                    fo.write(chunk)
+            copied += 1
+        except OSError:
+            failed += 1
+    if failed:
+        return False, "复制失败 %d 个文件" % failed
+    return True, ("hardlink %d / copy %d" % (linked, copied))
+
+
+def organize(root: str, gallery: list[dict], metas: dict, by: str, mode: str,
+             out_root: str | None, dry: bool, manifest_path: str | None) -> None:
+    ops = []
+    done = skipped = 0
+    for rec in gallery:
+        meta = metas.get(str(rec["gid"]))
+        if not meta or meta.get("error"):
+            skipped += 1
+            continue
+        src = os.path.join(root, rec["dirname"])
+        if not os.path.isdir(src):
+            skipped += 1
+            continue
+        cats = category_of(rec, meta, by)
+        for cat in cats:
+            safe = "".join(c for c in cat if c not in r'\/:*?"<>|').strip() or "未分类"
+            if mode == "rename":
+                dst = os.path.join(os.path.dirname(src), "[%s] %s" % (safe, rec["dirname"]))
+            else:
+                dst = os.path.join(out_root or root, safe, rec["dirname"])
+            if os.path.abspath(src) == os.path.abspath(dst):
+                continue
+            ops.append({"gid": rec["gid"], "from": src, "to": dst, "mode": mode})
+            if dry:
+                print("[dry] %-14s %s" % (safe, rec["dirname"][:70]))
+                done += 1
+                continue
+            ok, info = _place(src, dst, mode)
+            if ok:
+                done += 1
+                print("  ✓ %-12s %s（%s）" % (safe, rec["dirname"][:50], info))
+            else:
+                print("  ✗ %-12s %s（%s）" % (safe, rec["dirname"][:50], info))
+    if manifest_path and ops:
+        save_json(manifest_path, ops)
+        print("操作清单：%s（可用 undo 回滚）" % manifest_path)
+    how = {"move": "移动（零拷贝）", "hardlink": "硬链接（不占空间）",
+           "copy": "复制（占空间）", "rename": "原地改名"}.get(mode, mode)
+    print("完成 %d 项，跳过 %d 本（无标签/目录不存在）。方式：%s" % (done, skipped, how))
+
+
+def undo(manifest_path: str, dry: bool) -> None:
+    ops = load_json(manifest_path)
+    for op in reversed(ops):
+        if dry:
+            print("[dry] 回滚 %s -> %s" % (op["to"], op["from"]))
+            continue
+        if not os.path.exists(op["to"]):
+            print("  跳过（已不存在）：%s" % op["to"])
+            continue
+        os.makedirs(os.path.dirname(op["from"]), exist_ok=True)
+        try:
+            if op.get("mode") == "move":
+                os.rename(op["to"], op["from"])
+            else:
+                import shutil
+                shutil.rmtree(op["to"], ignore_errors=True)
+            print("  ✓ 回滚 %s" % os.path.basename(op["to"])[:60])
+        except OSError as e:
+            print("  ✗ 回滚失败：%s" % e)
 
 
 # --------------------------------------------------------------------------- cli
@@ -389,7 +529,31 @@ def main(argv=None) -> int:
     a.add_argument("--workdir", default=".")
     a.add_argument("--dry-run", action="store_true")
 
+    o = sub.add_parser("organize", help="按分类/标签把漫画目录整理成可在文件管理器里浏览的结构")
+    o.add_argument("--dir", required=True, help="EhViewer 下载根目录")
+    o.add_argument("--gallery", default="gallery.json")
+    o.add_argument("--meta", default="meta.json")
+    o.add_argument("--by", default="category",
+                   help="category | namespace:female | tag:big breasts | label")
+    o.add_argument("--mode", default="move", choices=["move", "hardlink", "copy", "rename"])
+    o.add_argument("--out-root", default=None, help="分类树放哪（默认跟下载根目录同级）")
+    o.add_argument("--dry-run", action="store_true")
+    o.add_argument("--manifest", default="organize-undo.json")
+
+    u = sub.add_parser("undo", help="按 organize 的清单回滚")
+    u.add_argument("--manifest", default="organize-undo.json")
+    u.add_argument("--dry-run", action="store_true")
+
     args = ap.parse_args(argv)
+
+    if args.cmd == "organize":
+        organize(args.dir, load_json(args.gallery), load_json(args.meta),
+                 args.by, args.mode, args.out_root, args.dry_run, args.manifest)
+        return 0
+
+    if args.cmd == "undo":
+        undo(args.manifest, args.dry_run)
+        return 0
 
     if args.cmd == "scan":
         if args.db:
