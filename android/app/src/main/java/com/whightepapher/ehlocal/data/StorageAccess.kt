@@ -29,12 +29,24 @@ object StorageAccess {
     fun canRead(context: Context, settings: AppSettings): Boolean =
         settings.useSaf || hasAllFilesAccess(context)
 
+    /** 「所有文件访问」授权页；部分 OEM 没有按应用的入口，调用方应继续尝试 [allFilesSettingsListIntent]。 */
     fun allFilesSettingsIntent(context: Context): Intent =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             Intent(
                 Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION,
                 Uri.parse("package:${context.packageName}"),
             )
+        } else {
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:${context.packageName}"),
+            )
+        }
+
+    /** 兜底：系统的「所有文件访问」列表页 / 应用详情页。 */
+    fun allFilesSettingsListIntent(context: Context): Intent =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)
         } else {
             Intent(
                 Settings.ACTION_APPLICATION_DETAILS_SETTINGS,

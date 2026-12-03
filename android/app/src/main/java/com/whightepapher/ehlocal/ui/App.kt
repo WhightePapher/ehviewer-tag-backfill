@@ -68,10 +68,27 @@ fun EhlocalRoot() {
 
     val requestPermission: () -> Unit = {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            try {
-                settingsLauncher.launch(StorageAccess.allFilesSettingsIntent(context))
-            } catch (e: Exception) {
-                Toast.makeText(context, "打不开系统授权页：${e.message}", Toast.LENGTH_LONG).show()
+            // 先试「本应用」的授权页，OEM 没有这个入口时退到系统列表页
+            val candidates = listOf(
+                StorageAccess.allFilesSettingsIntent(context),
+                StorageAccess.allFilesSettingsListIntent(context),
+            )
+            var launched = false
+            for (intent in candidates) {
+                try {
+                    settingsLauncher.launch(intent)
+                    launched = true
+                    break
+                } catch (_: Exception) {
+                    // 换下一个入口
+                }
+            }
+            if (!launched) {
+                Toast.makeText(
+                    context,
+                    "打不开系统授权页，请到「设置 → 应用 → 特殊权限 → 所有文件访问」手动开启",
+                    Toast.LENGTH_LONG,
+                ).show()
             }
         } else {
             readPermissionLauncher.launch(Manifest.permission.READ_EXTERNAL_STORAGE)
