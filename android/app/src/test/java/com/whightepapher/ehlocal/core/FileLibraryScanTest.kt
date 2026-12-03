@@ -116,6 +116,27 @@ class FileLibraryScanTest {
     }
 
     @Test
+    fun `scan reads real device spider info whose head is VERSION without equals`() {
+        // 真机 .ehviewer 首行是 `VERSION2`（没有等号）——曾经被解析成 null，整库退回目录名、token 全空
+        val root = temp.newFolder("real")
+        val dir = File(root, "1000533-Real Book")
+        dir.mkdirs()
+        File(dir, ".ehviewer").writeText(
+            "VERSION2\n00000017\n1000533\n5bb16c3617\n1\n2\n20\n24\n0 500f950d69\n1 d77d0589af\n",
+            Charsets.US_ASCII,
+        )
+        File(dir, "0001.jpg").writeBytes(byteArrayOf(1))
+
+        val result = FileLibraryScan.scan(root)
+        val rec = result.records.single()
+
+        assertEquals(FileLibraryScan.SOURCE_EHV, rec.source)
+        assertEquals(1000533L, rec.gid)
+        assertEquals("5bb16c3617", rec.token)
+        assertEquals(24, rec.pages)
+    }
+
+    @Test
     fun `first image ignores hidden files and sorts by name`() {
         val dir = temp.newFolder("book")
         File(dir, "0010.webp").writeBytes(byteArrayOf(1))
