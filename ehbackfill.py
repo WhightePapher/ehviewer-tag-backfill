@@ -76,6 +76,47 @@ def parse_ehviewer(path: str) -> dict | None:
     return {"gid": gid, "token": token, "pages": pages}
 
 
+def scan_db(db_path: str, limit: int | None = None) -> list[dict]:
+    """从 EhViewer 导出的数据库里读下载清单。
+
+    兼容两套 schema：
+      绿e(Room)     : GALLERIES + DOWNLOADS + DOWNLOAD_DIRNAME
+      彩e/白e(greendao): DOWNLOADS + DOWNLOAD_DIRNAME
+    """
+    import sqlite3
+    con = sqlite3.connect(db_path)
+    con.row_factory = sqlite3.Row
+    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    has_galleries = "GALLERIES" in tables
+    base = "GALLERIES" if has_galleries else "DOWNLOADS"
+    cols = {d[1] for d in con.execute('PRAGMA table_info("%s")' % base)}
+    sel = ["g.GID", "g.TOKEN", "g.TITLE", "g.TITLE_JPN", "g.CATEGORY", "g.RATING"]
+    sel.append("g.PAGES" if "PAGES" in cols else "NULL AS PAGES")
+    sel.append("g.SIMPLE_LANGUAGE" if "SIMPLE_LANGUAGE" in cols else "NULL AS SIMPLE_LANGUAGE")
+    if has_galleries:
+        sel.append("(SELECT min(dirname) FROM DOWNLOAD_DIRNAME WHERE GID = g.GID) AS DIRNAME")
+        sel.append("(SELECT label FROM DOWNLOADS WHERE GID = g.GID) AS LABEL")
+    else:
+        sel += ["(SELECT min(dirname) FROM DOWNLOAD_DIRNAME WHERE GID = g.GID) AS DIRNAME", "g.LABEL AS LABEL"]
+    sql = "SELECT %s FROM %s g ORDER BY g.GID" % (", ".join(sel), base)
+    if limit:
+        sql += " LIMIT %d" % limit
+    out = []
+    for r in con.execute(sql):
+        d = dict(r)
+        if not d.get("DIRNAME"):
+            continue
+        out.append({
+            "dirname": d["DIRNAME"], "gid": d["GID"], "token": d["TOKEN"] or None,
+            "pages": d.get("PAGES"), "title": d.get("TITLE"), "title_jpn": d.get("TITLE_JPN"),
+            "label": d.get("LABEL"), "rating": d.get("RATING"),
+            "category": d.get("CATEGORY"), "language": d.get("SIMPLE_LANGUAGE"),
+            "source": "db",
+        })
+    con.close()
+    return out
+
+
 def scan_dir(root: str) -> list[dict]:
     """遍历 EhViewer 下载目录，返回 [{dirname, gid, token, pages, source}]"""
     out = []
@@ -321,8 +362,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="给 EhViewer 本地下载库补回 E-Hentai 标签")
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("scan", help="扫描下载目录，取出 gid/token")
-    s.add_argument("--dir", required=True)
+    s = sub.add_parser("scan", help="扫描下载目录（或导出的数据库），取出 gid/token")
+    s.add_argument("--dir", help="EhViewer/download 目录")
+    s.add_argument("--db", help="App 导出的数据库（绿e/彩e/白e 都行）")
+    s.add_argument("--limit", type=int, default=None)
     s.add_argument("--out", default="gallery.json")
 
     f = sub.add_parser("fetch", help="调用 gdata 接口拿标签")
@@ -349,7 +392,12 @@ def main(argv=None) -> int:
     args = ap.parse_args(argv)
 
     if args.cmd == "scan":
-        gallery = scan_dir(args.dir)
+        if args.db:
+            gallery = scan_db(args.db, args.limit)
+        else:
+            gallery = scan_dir(args.dir)
+            if args.limit:
+                gallery = gallery[:args.limit]
         save_json(args.out, gallery)
         miss = [g for g in gallery if not g.get("token")]
         print("扫描 %d 本；有 token %d；只有 gid %d（这些查不了 tag）"
