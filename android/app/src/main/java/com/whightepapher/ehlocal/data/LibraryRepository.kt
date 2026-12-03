@@ -3,6 +3,8 @@ package com.whightepapher.ehlocal.data
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import com.whightepapher.ehlocal.core.CbzCancelledException
+import com.whightepapher.ehlocal.core.ExportException
 import com.whightepapher.ehlocal.core.GdataBatcher
 import com.whightepapher.ehlocal.core.HttpUrlConnectionTransport
 import com.whightepapher.ehlocal.core.ImportSummary
@@ -103,6 +105,13 @@ class LibraryRepository(private val app: Application) {
 
     private val _importState = MutableStateFlow<ImportState>(ImportState.Idle)
     val importState: StateFlow<ImportState> = _importState.asStateFlow()
+
+    private val _exportState = MutableStateFlow<ExportState>(ExportState.Idle)
+    val exportState: StateFlow<ExportState> = _exportState.asStateFlow()
+
+    /** 导出取消标志：和抓取一样用普通 volatile，不 cancel Job（写盘循环不挂起）。 */
+    @Volatile
+    private var exportCancel = false
 
     private val _cooldownUntil = MutableStateFlow(settings.cooldownUntil)
     val cooldownUntil: StateFlow<Long> = _cooldownUntil.asStateFlow()
@@ -247,6 +256,67 @@ class LibraryRepository(private val app: Application) {
 
     fun clearImportState() {
         if (_importState.value !is ImportState.Running) _importState.value = ImportState.Idle
+    }
+
+    /**
+     * 一键导出：把这本书的图片流式打包成 CBZ，写到导出目录（SAF 选过就写那里，否则
+     * `/sdcard/Download/EHLocal`）。只读源目录，只写目标目录；取消/失败会删掉半成品。
+     */
+    suspend fun export(item: LibraryItem) {
+        if (_exportState.value is ExportState.Running) return
+        exportCancel = false
+        _exportState.value = ExportState.Running(item.displayTitle, ExportState.Phase.Prepare, 0, 0)
+        try {
+            val outcome = withContext(io) {
+                CbzExporter(app, settings).export(
+                    item = item,
+                    onState = { state ->
+                        if (state is ExportState.Running) _exportState.value = state
+                    },
+                    isCancelled = { exportCancel },
+                )
+            }
+            _exportState.value = ExportState.Done(
+                path = outcome.path,
+                sizeBytes = outcome.sizeBytes,
+                pages = outcome.pages,
+                overwritten = outcome.overwritten,
+            )
+        } catch (e: CbzCancelledException) {
+            _exportState.value = ExportState.Cancelled(deletedPartial = true)
+        } catch (e: ExportException) {
+            _exportState.value = ExportState.Failed(e.message ?: "导出失败")
+        } catch (e: CancellationException) {
+            _exportState.value = ExportState.Cancelled(deletedPartial = true)
+            throw e
+        } catch (e: Exception) {
+            _exportState.value = ExportState.Failed("${e.javaClass.simpleName}：${e.message ?: "未知错误"}")
+        }
+    }
+
+    fun cancelExport() {
+        if (_exportState.value is ExportState.Running) exportCancel = true
+    }
+
+    fun clearExportState() {
+        if (_exportState.value !is ExportState.Running) _exportState.value = ExportState.Idle
+    }
+
+    /** 记住 SAF 选的导出目录（写权限）：导出时不再弹选择框。 */
+    fun useExportSaf(uri: Uri) {
+        try {
+            app.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION,
+            )
+        } catch (_: Exception) {
+            // 某些文件管理器不给持久授权，本次会话仍可用
+        }
+        settings.exportTreeUri = uri.toString()
+    }
+
+    fun clearExportSaf() {
+        settings.exportTreeUri = null
     }
 
     private fun readableImportError(e: Exception): String = when (e) {

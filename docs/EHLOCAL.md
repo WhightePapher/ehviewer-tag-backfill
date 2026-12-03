@@ -1,7 +1,9 @@
 # EHLocal 使用与维护文档
 
-> 一个只读的安卓 App：把 `/sdcard/EHViewer/download` 里下载好的本子按**标签、类型**检索出来。
-> 不写、不改名、不移动、不删除下载目录里的任何文件，也不碰绿e 的数据库。
+> 一个安卓 App：把 `/sdcard/EHViewer/download` 里下载好的本子按**标签、类型**检索出来，
+> 还能长按一键打包成 `.cbz` 带走。
+> 下载目录**只读**：不改名、不移动、不删除、不写入任何文件（导出只写 `Download/EHLocal/`
+> 或你自己选的目录），也不碰绿e 的数据库。
 
 ---
 
@@ -38,7 +40,21 @@
 | 按类型筛 | 类型栏点 `Doujinshi` / `Non-H` / `Manga` … |
 | 按标签点选 | 标签栏点 `female` 之类的命名空间，再选具体标签 |
 | 看某一本 | 点卡片 → 直接进图片查看器 |
+| 导出成 CBZ（给 Komga / Tachiyomi 用） | 长按卡片 → **「导出压缩包 (CBZ)」**（菜单第一项，点完直接开始，不再弹框） |
 | 复制路径 / 复制 e 站链接 / 用别的看图器打开 | 长按卡片 → 菜单 |
+
+### 3.1 导出 CBZ 的规则
+
+| 项 | 行为 |
+|---|---|
+| 目标目录 | 默认 `/sdcard/Download/EHLocal/`（不存在自动创建）；设置里用 SAF 选过导出目录就优先写那里 |
+| 文件名 | `<gid>-<标题>.cbz`；标题去掉 `/ \ : * ? " < > |` 和控制字符，截到 80 字；重复导出同一本 = 覆盖，结果里注明「已覆盖」 |
+| 打包内容 | 只取图片（`jpg jpeg png webp gif bmp`，大小写不敏感），跳过 `.ehviewer` 等隐藏文件和子目录，按文件名排序 |
+| 压缩方式 | 全部 **STORED（不压缩）**：图片本来就是压缩格式，再 deflate 只浪费 CPU |
+| 内存 | `ZipOutputStream` 直接套在目标输出流上，64KB 一块 `copyTo`，不整张读进内存（196 页 / 100 MB 在 `-Xmx64m` 下跑通） |
+| 元数据 | zip 第一个条目 `ComicInfo.xml`：`Title` / `Series`(title_jpn) / `Genre`(类型) / `Tags` / `PageCount` / `LanguageISO`(有 `language:chinese` 才写 `zh`) / `Notes` |
+| 进度 / 取消 | 状态栏显示「正在导出 37/196 …」；导出中按返回键 = 取消，`.tmp` 删掉，不留半成品 |
+| 绝不 | 不往 `/sdcard/EHViewer/download` 写一个字节（导出目录取成下载库会直接报错）；不移动、不改名、不删除源文件 |
 
 ---
 
@@ -190,6 +206,7 @@ cd android && ./gradlew --no-daemon assembleRelease
 | 类型分布 | Doujinshi 936 / Non-H 617 / Manga 135 / Artist CG 16 / Image Set 5 / Misc 3 / Game CG 2 |
 | 滚动性能（release） | 518 帧 3 帧超时 = **0.58%**，p50 8ms，p90 12ms |
 | 只读 | `find -newer` 复核：仅下载目录自身 + 绿e 新下的 2 个目录 |
+| CBZ 导出（JVM 端到端，非真机） | 196 页 / 100 MB：`unzip -t` 通过、抽 3 页 sha256 与源一致、全部 STORED、`-Xmx64m` 跑通、重复导出覆盖 |
 | 绿e 回归 | 下载列表 527 条正常，封面/评分/状态齐全 |
 
 ---
@@ -203,3 +220,4 @@ cd android && ./gradlew --no-daemon assembleRelease
 | `258b351` | 性能：菜单外提到屏幕级、封面状态单例、派生字符串预计算（42% → 0.58% 掉帧） |
 | `2083629` | 温和抓取：增量 + 熔断 + 冷却 + 断点续传，错误可读，增量扫描 |
 | `890a28d` | 离线导入：从 `eh.db` / JSON 导入标签与类型，零网络 |
+| `e90a685` | 一键导出 CBZ：长按打包整本，STORED 流式写、ComicInfo.xml、进度/取消/覆盖 |

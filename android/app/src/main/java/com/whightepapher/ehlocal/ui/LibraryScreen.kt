@@ -1,6 +1,7 @@
 package com.whightepapher.ehlocal.ui
 
 import android.widget.Toast
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
@@ -78,6 +79,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.CoverStore
+import com.whightepapher.ehlocal.data.CbzExporter
+import com.whightepapher.ehlocal.data.ExportState
 import com.whightepapher.ehlocal.data.FetchState
 import com.whightepapher.ehlocal.data.LibraryStats
 import com.whightepapher.ehlocal.data.Opener
@@ -102,6 +105,7 @@ fun LibraryScreen(
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
     val fetchState by viewModel.fetchState.collectAsStateWithLifecycle()
     val cooldownUntil by viewModel.cooldownUntil.collectAsStateWithLifecycle()
+    val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var sheetNamespace by remember { mutableStateOf<String?>(null) }
@@ -132,6 +136,14 @@ fun LibraryScreen(
                 clipboard.setText(AnnotatedString(item.gid.toString()))
                 toast(context, "已复制 gid ${item.gid}")
             },
+            onExport = { item ->
+                if (viewModel.exportState.value is ExportState.Running) {
+                    toast(context, "正在导出，先等一下（返回键可取消）")
+                } else {
+                    toast(context, "开始导出：${item.displayTitle}")
+                    viewModel.export(item)
+                }
+            },
             onLongPress = { item, anchor ->
                 menuAnchor = anchor
                 menuTarget = item
@@ -146,6 +158,21 @@ fun LibraryScreen(
         val state = fetchState
         if (state is FetchState.Cooldown) {
             toast(context, "上次被限流，还需等待 ${state.remainingMinutes} 分钟")
+        }
+    }
+
+    // 导出中按返回键 = 取消：停下并删掉写了一半的文件（不退出 App）。
+    BackHandler(enabled = exportState is ExportState.Running) { viewModel.cancelExport() }
+
+    LaunchedEffect(exportState) {
+        when (val state = exportState) {
+            is ExportState.Done -> toast(context, exportDoneMessage(state), long = true)
+            is ExportState.Failed -> toast(context, "导出失败：${state.message}", long = true)
+            is ExportState.Cancelled -> toast(
+                context,
+                if (state.deletedPartial) "已取消导出（没有留下半成品）" else "已取消导出",
+            )
+            else -> Unit
         }
     }
 
@@ -189,6 +216,12 @@ fun LibraryScreen(
                     onUpdateTags = { viewModel.updateTags(includeFailed = false) },
                     onRetryFailed = { viewModel.updateTags(includeFailed = true) },
                     onCancel = viewModel::cancelFetch,
+                )
+
+                ExportStatusBar(
+                    state = exportState,
+                    onCancel = viewModel::cancelExport,
+                    onDismiss = viewModel::clearExportState,
                 )
 
                 LazyRow(
@@ -321,6 +354,7 @@ private class CardActions(
     val onCopyPath: (LibraryItem) -> Unit,
     val onCopyUrl: (LibraryItem) -> Unit,
     val onCopyGid: (LibraryItem) -> Unit,
+    val onExport: (LibraryItem) -> Unit,
     val onLongPress: (LibraryItem, IntOffset) -> Unit,
 )
 
@@ -652,6 +686,10 @@ private fun GalleryMenu(item: LibraryItem, onDismiss: () -> Unit, actions: CardA
         offset = DpOffset(8.dp, 8.dp),
     ) {
         DropdownMenuItem(
+            text = { Text("导出压缩包 (CBZ)") },
+            onClick = { onDismiss(); actions.onExport(item) },
+        )
+        DropdownMenuItem(
             text = { Text("复制目录路径") },
             onClick = { onDismiss(); actions.onCopyPath(item) },
         )
@@ -726,6 +764,88 @@ private fun TagFilterSheet(
     }
 }
 
-private fun toast(context: android.content.Context, message: String) {
-    Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+private fun exportDoneMessage(state: ExportState.Done): String =
+    "已导出：${state.path}（${CbzExporter.formatBytes(state.sizeBytes)}，${state.pages} 页）" +
+        if (state.overwritten) "（已覆盖同名文件）" else ""
+
+/** 导出进度条 / 结果一行：导出中显示「正在导出 37/196 …」，可直接取消。 */
+@Composable
+private fun ExportStatusBar(
+    state: ExportState,
+    onCancel: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    when (state) {
+        ExportState.Idle -> Unit
+
+        is ExportState.Running -> {
+            val percent = if (state.total > 0) state.done.toFloat() / state.total else 0f
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        when {
+                            state.total <= 0 && state.phase == ExportState.Phase.Prepare -> "正在准备导出…"
+                            state.phase == ExportState.Phase.Prepare -> "正在统计 ${state.done}/${state.total} …"
+                            else -> "正在导出 ${state.done}/${state.total} …"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        state.title,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onCancel) { Text("取消") }
+                }
+            }
+        }
+
+        is ExportState.Done -> ExportResultRow(
+            text = exportDoneMessage(state),
+            color = MaterialTheme.colorScheme.primary,
+            action = "知道了",
+            onAction = onDismiss,
+        )
+
+        is ExportState.Failed -> ExportResultRow(
+            text = "导出失败：${state.message}",
+            color = MaterialTheme.colorScheme.error,
+            action = "关闭",
+            onAction = onDismiss,
+        )
+
+        is ExportState.Cancelled -> ExportResultRow(
+            text = if (state.deletedPartial) "已取消导出（没有留下半成品）" else "已取消导出",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            action = "关闭",
+            onAction = onDismiss,
+        )
+    }
+}
+
+@Composable
+private fun ExportResultRow(text: String, color: Color, action: String, onAction: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelSmall,
+            color = color,
+            maxLines = 3,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        TextButton(onClick = onAction) { Text(action) }
+    }
+}
+
+private fun toast(context: android.content.Context, message: String, long: Boolean = false) {
+    Toast.makeText(context, message, if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT).show()
 }

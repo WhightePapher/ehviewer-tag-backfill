@@ -10,6 +10,7 @@ import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.LibraryQuery
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.CoverStore
+import com.whightepapher.ehlocal.data.ExportState
 import com.whightepapher.ehlocal.data.LibraryStats
 import com.whightepapher.ehlocal.data.ScanState
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +36,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val scanState = repository.scanState
     val fetchState = repository.fetchState
     val importState = repository.importState
+    val exportState = repository.exportState
     val cooldownUntil = repository.cooldownUntil
     val covers: CoverStore = repository.covers
 
@@ -55,6 +57,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _safTree = MutableStateFlow(repository.settings.treeUri)
     val safTree: StateFlow<String?> = _safTree.asStateFlow()
+
+    private val _exportDir = MutableStateFlow(repository.settings.exportDirPath)
+    val exportDir: StateFlow<String> = _exportDir.asStateFlow()
+
+    private val _exportTree = MutableStateFlow(repository.settings.exportTreeUri)
+    val exportTree: StateFlow<String?> = _exportTree.asStateFlow()
 
     /** 搜索框输入 150ms 后才参与过滤：敲字不会每一下都重算 1713 条。 */
     @OptIn(FlowPreview::class)
@@ -139,6 +147,20 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         repository.clearImportState()
     }
 
+    /** 一键导出为 CBZ（不弹选择框：目录来自设置或默认 Download/EHLocal）。 */
+    fun export(item: LibraryItem) {
+        if (repository.exportState.value is ExportState.Running) return
+        viewModelScope.launch { repository.export(item) }
+    }
+
+    fun cancelExport() {
+        repository.cancelExport()
+    }
+
+    fun clearExportState() {
+        repository.clearExportState()
+    }
+
     fun clearCooldown() {
         repository.clearCooldown()
     }
@@ -149,11 +171,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { repository.scan(incremental = true) }
     }
 
-    fun saveSettings(rootPath: String, proxy: String) {
+    fun saveSettings(rootPath: String, proxy: String, exportDir: String = _exportDir.value) {
         repository.settings.rootPath = rootPath
         repository.settings.proxy = proxy
+        repository.settings.exportDirPath = exportDir
         _rootPath.value = repository.settings.rootPath
         _proxy.value = repository.settings.proxy
+        _exportDir.value = repository.settings.exportDirPath
     }
 
     fun useSaf(uri: Uri) {
@@ -164,6 +188,17 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun clearSaf() {
         repository.clearSaf()
         _safTree.value = null
+    }
+
+    /** SAF 选导出目录（带写权限）：导出时优先写这里。 */
+    fun useExportSaf(uri: Uri) {
+        repository.useExportSaf(uri)
+        _exportTree.value = uri.toString()
+    }
+
+    fun clearExportSaf() {
+        repository.clearExportSaf()
+        _exportTree.value = null
     }
 
     fun clearThumbnails(onDone: (Long) -> Unit = {}) {

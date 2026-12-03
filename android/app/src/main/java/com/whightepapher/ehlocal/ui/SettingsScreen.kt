@@ -48,10 +48,13 @@ fun SettingsScreen(
     onRequestPermission: () -> Unit,
     onPickSaf: () -> Unit,
     onPickImport: () -> Unit,
+    onPickExportDir: () -> Unit = {},
 ) {
     val rootPath by viewModel.rootPath.collectAsStateWithLifecycle()
     val proxy by viewModel.proxy.collectAsStateWithLifecycle()
     val safTree by viewModel.safTree.collectAsStateWithLifecycle()
+    val exportDir by viewModel.exportDir.collectAsStateWithLifecycle()
+    val exportTree by viewModel.exportTree.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val importState by viewModel.importState.collectAsStateWithLifecycle()
     val cooldownUntil by viewModel.cooldownUntil.collectAsStateWithLifecycle()
@@ -63,6 +66,7 @@ fun SettingsScreen(
 
     var rootDraft by rememberSaveable(rootPath) { mutableStateOf(rootPath) }
     var proxyDraft by rememberSaveable(proxy) { mutableStateOf(proxy) }
+    var exportDraft by rememberSaveable(exportDir) { mutableStateOf(exportDir) }
     var cacheBytes by remember { mutableStateOf(viewModel.thumbnailCacheBytes()) }
 
     Scaffold(
@@ -118,12 +122,13 @@ fun SettingsScreen(
             Spacer(Modifier.height(12.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = {
-                    viewModel.saveSettings(rootDraft, proxyDraft)
+                    viewModel.saveSettings(rootDraft, proxyDraft, exportDraft)
                     onBack()
                 }) { Text("保存") }
                 OutlinedButton(onClick = {
                     rootDraft = AppSettings.DEFAULT_ROOT
                     proxyDraft = ""
+                    exportDraft = AppSettings.DEFAULT_EXPORT_DIR
                 }) { Text("恢复默认") }
             }
 
@@ -150,6 +155,44 @@ fun SettingsScreen(
                     TextButton(onClick = viewModel::clearSaf) { Text("清除 SAF") }
                 }
             }
+
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
+            Text("导出目录（CBZ）", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                if (exportTree != null) {
+                    "已选 SAF 导出目录：${exportTree.toString().take(60)}…（导出优先写这里）"
+                } else {
+                    "长按卡片 →「导出压缩包 (CBZ)」直接写下面这个目录，不再弹选择框。"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(6.dp))
+            OutlinedTextField(
+                value = exportDraft,
+                onValueChange = { exportDraft = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                enabled = exportTree == null,
+                placeholder = { Text(AppSettings.DEFAULT_EXPORT_DIR) },
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = onPickExportDir) { Text("选导出目录 (SAF)") }
+                if (exportTree != null) {
+                    TextButton(onClick = viewModel::clearExportSaf) { Text("清除 SAF 导出目录") }
+                }
+            }
+            Text(
+                "默认 ${AppSettings.DEFAULT_EXPORT_DIR}（不存在会自动创建）；" +
+                    "没有「所有文件访问」权限时，用 SAF 选一个目录。导出只在目标目录里建文件，" +
+                    "下载库里的源图片只读、不动。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
@@ -236,7 +279,8 @@ fun SettingsScreen(
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
             Text(
-                "EHLocal 是只读浏览器：不会写入、改名、移动或删除下载目录里的任何文件。" +
+                "EHLocal 不会写入、改名、移动或删除下载目录里的任何文件。" +
+                    "导出 CBZ 是唯一的写操作，只写上面那个导出目录（默认 Download/EHLocal）；" +
                     "导入标签时只读你通过系统文件选择器选中的那个文件（绿e 的 eh.db / JSON），" +
                     "不会自己去翻绿e 的数据库目录。所有索引与缩略图都在 App 私有目录。",
                 style = MaterialTheme.typography.labelSmall,

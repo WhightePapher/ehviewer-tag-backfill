@@ -107,6 +107,14 @@ fun EhlocalRoot() {
     }
     val pickImport: () -> Unit = { importLauncher.launch(arrayOf("*/*")) }
 
+    // 导出目录（可选）：选过就记住，导出时不再弹选择框。
+    val exportDirLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) viewModel.useExportSaf(uri)
+    }
+    val pickExportDir: () -> Unit = { exportDirLauncher.launch(null) }
+
     // 冷启动：列表先用数据库缓存秒开，再后台增量补扫（只处理新增 / mtime 变化的目录）。
     // 数据库为空时 knownMtimes 为空，等价于全量，所以第一次装机也能扫全。
     LaunchedEffect(storageGranted) {
@@ -121,6 +129,7 @@ fun EhlocalRoot() {
             onRequestPermission = requestPermission,
             onPickSaf = pickSaf,
             onPickImport = pickImport,
+            onPickExportDir = pickExportDir,
         )
 
         else -> LibraryScreen(

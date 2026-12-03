@@ -24,6 +24,23 @@ class AppSettings(context: Context) {
             prefs.edit().apply { if (value.isNullOrBlank()) remove(KEY_TREE) else putString(KEY_TREE, value) }.apply()
         }
 
+    /** CBZ 导出的默认目录（没有 SAF 导出目录时用），默认 `/sdcard/Download/EHLocal`。 */
+    var exportDirPath: String
+        get() = prefs.getString(KEY_EXPORT_DIR, null)?.takeIf { it.isNotBlank() } ?: DEFAULT_EXPORT_DIR
+        set(value) {
+            val normalized = value.trim().ifBlank { DEFAULT_EXPORT_DIR }
+            prefs.edit().putString(KEY_EXPORT_DIR, normalized).apply()
+        }
+
+    /** 用户上次用 SAF 选的导出目录；有就优先写到那里（导出本身不再弹选择框）。 */
+    var exportTreeUri: String?
+        get() = prefs.getString(KEY_EXPORT_TREE, null)?.takeIf { it.isNotBlank() }
+        set(value) {
+            prefs.edit().apply {
+                if (value.isNullOrBlank()) remove(KEY_EXPORT_TREE) else putString(KEY_EXPORT_TREE, value)
+            }.apply()
+        }
+
     /**
      * 被 e-hentai 限流后的冷却截止时间（epoch millis，0 = 没有冷却）。
      * 从限流页的 `The ban expires in X hours Y minutes` 解析出来，冷却期内一个请求都不发。
@@ -44,9 +61,14 @@ class AppSettings(context: Context) {
         private const val KEY_ROOT = "root_path"
         private const val KEY_PROXY = "proxy"
         private const val KEY_TREE = "tree_uri"
+        private const val KEY_EXPORT_DIR = "export_dir"
+        private const val KEY_EXPORT_TREE = "export_tree_uri"
         private const val KEY_COOLDOWN = "cooldown_until"
 
         const val DEFAULT_ROOT = "/sdcard/EHViewer/download"
+
+        /** 导出默认落在 Download/EHLocal：文件管理器里直接能看到，拔卡/拷走都方便。 */
+        const val DEFAULT_EXPORT_DIR = "/sdcard/Download/EHLocal"
 
         /** Clash Meta / Clash for Android 的混合端口。 */
         const val DEFAULT_PROXY = "http://127.0.0.1:7890"
