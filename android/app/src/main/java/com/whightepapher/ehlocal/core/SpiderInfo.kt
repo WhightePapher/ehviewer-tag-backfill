@@ -27,7 +27,10 @@ object SpiderInfoParser {
         if (lines.size < 4) return null
         val head = lines[0].trim()
         val info = if (head.startsWith("VERSION")) {
-            if (head.substringAfter('=', "").trim() != "2") return null
+            // 真实文件头是 `VERSION2`（EhViewer 原生实现是 substring("VERSION".length())，不吃等号），
+            // 也兼容 `VERSION=2`。
+            val ver = head.removePrefix("VERSION").removePrefix("=").trim()
+            if (ver != "2") return null
             read(lines, gidIndex = 2, tokenIndex = 3, pagesIndex = 7, version = 2)
         } else {
             read(lines, gidIndex = 1, tokenIndex = 2, pagesIndex = 5, version = 1)

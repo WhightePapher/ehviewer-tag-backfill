@@ -44,6 +44,35 @@ class SpiderInfoParserTest {
         assertEquals(2, info?.version)
     }
 
+    // 真机导出的真实 .ehviewer（gid 1000533，24 页），头是 `VERSION2` 无等号
+    private val v2RealDevice = """
+        VERSION2
+        00000017
+        1000533
+        5bb16c3617
+        1
+        2
+        20
+        24
+        0 500f950d69
+        1 d77d0589af
+    """.trimIndent()
+
+    @Test
+    fun `parses real device v2 head without equals sign`() {
+        val info = SpiderInfoParser.parse(v2RealDevice)
+        assertEquals(1000533L, info?.gid)
+        assertEquals("5bb16c3617", info?.token)
+        assertEquals(24, info?.pages)
+        assertEquals(2, info?.version)
+    }
+
+    @Test
+    fun `rejects unknown version without equals sign`() {
+        val v3 = v2RealDevice.replaceFirst("VERSION2", "VERSION3")
+        assertNull(SpiderInfoParser.parse(v3))
+    }
+
     @Test
     fun `parses v1 spider info`() {
         val info = SpiderInfoParser.parse(v1)
