@@ -6,8 +6,13 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.whightepapher.ehlocal.core.FetchTarget
 import com.whightepapher.ehlocal.core.GalleryMeta
+import com.whightepapher.ehlocal.core.GalleryUpdate
+import com.whightepapher.ehlocal.core.ImportSql
 import com.whightepapher.ehlocal.core.LibraryItem
+import com.whightepapher.ehlocal.core.LibrarySchema
+import com.whightepapher.ehlocal.core.LocalGallery
 import com.whightepapher.ehlocal.core.MetaResult
+import com.whightepapher.ehlocal.core.ScanSql
 import com.whightepapher.ehlocal.core.ScannedRecord
 import com.whightepapher.ehlocal.core.TagRef
 
@@ -40,35 +45,13 @@ class LibraryDb(context: Context) :
     SQLiteOpenHelper(context.applicationContext, DB_NAME, null, DB_VERSION) {
 
     override fun onCreate(db: SQLiteDatabase) {
-        db.execSQL(
-            """
-            CREATE TABLE galleries (
-                dirname     TEXT PRIMARY KEY NOT NULL,
-                gid         INTEGER NOT NULL,
-                token       TEXT,
-                pages       INTEGER,
-                filecount   INTEGER,
-                source      TEXT NOT NULL,
-                cover       TEXT,
-                title       TEXT,
-                title_jpn   TEXT,
-                category    TEXT,
-                tags        TEXT,
-                tag_state   INTEGER NOT NULL DEFAULT 0,
-                tag_error   TEXT,
-                dir_mtime   INTEGER NOT NULL DEFAULT 0,
-                updated_at  INTEGER NOT NULL DEFAULT 0
-            )
-            """.trimIndent()
-        )
-        db.execSQL("CREATE INDEX idx_galleries_gid ON galleries(gid)")
-        db.execSQL("CREATE INDEX idx_galleries_state ON galleries(tag_state)")
+        for (statement in LibrarySchema.STATEMENTS) db.execSQL(statement)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         // v2：记住每个目录的 mtime，冷启动只补扫新增/变化的目录
         if (oldVersion < 2) {
-            db.execSQL("ALTER TABLE galleries ADD COLUMN dir_mtime INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(LibrarySchema.ALTER_V2_DIR_MTIME)
         }
     }
 
@@ -78,15 +61,8 @@ class LibraryDb(context: Context) :
         db.beginTransaction()
         try {
             for (record in records) {
-                val values = ContentValues().apply {
-                    put("dirname", record.dirname)
-                    put("gid", record.gid)
-                    put("token", record.token)
-                    put("pages", record.pages)
-                    put("source", record.source)
-                    put("cover", record.cover)
-                    put("dir_mtime", record.dirMtime)
-                }
+                val values = ScanSql.updateValues(record).toContentValues()
+                    .apply { put("dirname", record.dirname) }
                 val updated = db.update("galleries", values, "dirname = ?", arrayOf(record.dirname))
                 if (updated == 0) {
                     db.insertWithOnConflict("galleries", null, values, SQLiteDatabase.CONFLICT_IGNORE)
@@ -224,7 +200,7 @@ class LibraryDb(context: Context) :
         readableDatabase.rawQuery(
             """
             SELECT COUNT(*),
-                   SUM(CASE WHEN tag_state = 1 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN tag_state IN (1, 3) THEN 1 ELSE 0 END),
                    SUM(CASE WHEN tag_state = 2 THEN 1 ELSE 0 END),
                    SUM(CASE WHEN tag_state = 0 AND token IS NOT NULL AND token <> '' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN token IS NULL OR token = '' THEN 1 ELSE 0 END)
@@ -240,6 +216,51 @@ class LibraryDb(context: Context) :
                 pendingTags = cursor.getInt(3),
                 missingToken = cursor.getInt(4),
             )
+        }
+    }
+
+    /** 导入用：本地库当前的所有行（按 gid 对齐）。 */
+    fun localSnapshots(): List<LocalGallery> {
+        val out = ArrayList<LocalGallery>()
+        readableDatabase.rawQuery(
+            "SELECT dirname, gid, token, title, title_jpn, category, tags, tag_state, source FROM galleries",
+            null,
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                out.add(
+                    LocalGallery(
+                        dirname = cursor.getString(0),
+                        gid = cursor.getLong(1),
+                        token = if (cursor.isNull(2)) null else cursor.getString(2),
+                        title = if (cursor.isNull(3)) null else cursor.getString(3),
+                        titleJpn = if (cursor.isNull(4)) null else cursor.getString(4),
+                        category = if (cursor.isNull(5)) null else cursor.getString(5),
+                        tags = TagRef.decode(if (cursor.isNull(6)) null else cursor.getString(6)),
+                        tagState = cursor.getInt(7),
+                        source = cursor.getString(8),
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    /** 写入导入计划。重复导入写的是同一批值，不会堆标签。 */
+    fun applyImport(updates: List<GalleryUpdate>): Int {
+        if (updates.isEmpty()) return 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            val now = System.currentTimeMillis()
+            var written = 0
+            for (update in updates) {
+                val values = ImportSql.updateValues(update, now).toContentValues()
+                written += db.update("galleries", values, "dirname = ?", arrayOf(update.dirname))
+            }
+            db.setTransactionSuccessful()
+            return written
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -282,5 +303,20 @@ class LibraryDb(context: Context) :
     companion object {
         private const val DB_NAME = "ehlocal.db"
         private const val DB_VERSION = 2
+    }
+}
+
+/** 列名 → 值（`null` 走 putNull，让它真的写 NULL）。 */
+private fun Map<String, Any?>.toContentValues(): ContentValues = ContentValues().apply {
+    for ((key, value) in this@toContentValues) {
+        when (value) {
+            null -> putNull(key)
+            is Int -> put(key, value)
+            is Long -> put(key, value)
+            is Float -> put(key, value)
+            is Double -> put(key, value)
+            is Boolean -> put(key, value)
+            else -> put(key, value.toString())
+        }
     }
 }

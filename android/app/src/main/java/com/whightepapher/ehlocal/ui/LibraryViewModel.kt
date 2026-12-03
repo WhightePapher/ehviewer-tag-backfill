@@ -34,6 +34,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val stats: StateFlow<LibraryStats> = repository.stats
     val scanState = repository.scanState
     val fetchState = repository.fetchState
+    val importState = repository.importState
     val cooldownUntil = repository.cooldownUntil
     val covers: CoverStore = repository.covers
 
@@ -127,6 +128,15 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun cancelFetch() {
         repository.cancelFetch()
+    }
+
+    /** 离线导入绿e（SXJ）的 eh.db / JSON：不发请求。 */
+    fun importTags(uri: Uri, displayName: String? = null) {
+        viewModelScope.launch { repository.importTags(uri, displayName) }
+    }
+
+    fun clearImportState() {
+        repository.clearImportState()
     }
 
     fun clearCooldown() {

@@ -5,7 +5,9 @@ import android.content.Intent
 import android.net.Uri
 import com.whightepapher.ehlocal.core.GdataBatcher
 import com.whightepapher.ehlocal.core.HttpUrlConnectionTransport
+import com.whightepapher.ehlocal.core.ImportSummary
 import com.whightepapher.ehlocal.core.LibraryItem
+import com.whightepapher.ehlocal.core.SxjImporter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -60,6 +62,20 @@ sealed interface FetchState {
     data class Failed(val message: String) : FetchState
 }
 
+sealed interface ImportState {
+    data object Idle : ImportState
+    data object Running : ImportState
+
+    data class Done(
+        val summary: ImportSummary,
+        val fileName: String,
+        /** 数据源里一共有多少条 gid（含库里没有的）。 */
+        val sourceRows: Int,
+    ) : ImportState
+
+    data class Failed(val message: String) : ImportState
+}
+
 /**
  * 组合层：数据库 + 扫描 + 标签更新 + 缩略图。
  * 所有磁盘操作都在 Dispatchers.IO，UI 只读 StateFlow。
@@ -84,6 +100,9 @@ class LibraryRepository(private val app: Application) {
 
     private val _fetchState = MutableStateFlow<FetchState>(FetchState.Idle)
     val fetchState: StateFlow<FetchState> = _fetchState.asStateFlow()
+
+    private val _importState = MutableStateFlow<ImportState>(ImportState.Idle)
+    val importState: StateFlow<ImportState> = _importState.asStateFlow()
 
     private val _cooldownUntil = MutableStateFlow(settings.cooldownUntil)
     val cooldownUntil: StateFlow<Long> = _cooldownUntil.asStateFlow()
@@ -194,6 +213,46 @@ class LibraryRepository(private val app: Application) {
 
     fun cancelFetch() {
         fetchAbort = true
+    }
+
+    /**
+     * 从绿e（SXJ）的 `eh.db` 或导出 JSON 离线导入标签 / 分类。
+     *
+     * 全程零网络：读文件 → 按 gid 和本地库对齐 → 落库，没有一处 HTTP 调用。
+     * 已经抓全（`tag_state=1`）的行不会被降级；导入的行记 `tag_state=3`，gdata 不会再请求它们。
+     * 重复导入写的是同一批值，数字不变、标签不堆。
+     */
+    suspend fun importTags(uri: Uri, displayName: String? = null) {
+        if (_importState.value is ImportState.Running) return
+        _importState.value = ImportState.Running
+        val name = displayName?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            ?: "所选文件"
+        try {
+            withContext(io) {
+                val source = SxjImportSource.read(app, uri, name)
+                if (source.isEmpty()) throw IllegalArgumentException("文件里没有可导入的 gid")
+                val plan = SxjImporter.plan(source, db.localSnapshots())
+                db.applyImport(plan.updates)
+                _importState.value = ImportState.Done(plan.summary, name, source.size)
+            }
+            reload()
+        } catch (e: CancellationException) {
+            _importState.value = ImportState.Idle
+            throw e
+        } catch (e: Exception) {
+            _importState.value = ImportState.Failed(readableImportError(e))
+        }
+    }
+
+    fun clearImportState() {
+        if (_importState.value !is ImportState.Running) _importState.value = ImportState.Idle
+    }
+
+    private fun readableImportError(e: Exception): String = when (e) {
+        is IllegalArgumentException -> e.message ?: "文件内容不对"
+        is java.io.IOException -> "读取失败：${e.message ?: e.javaClass.simpleName}"
+        else -> "${e.javaClass.simpleName}：${e.message ?: "未知错误"}"
     }
 
     /** 冷却还剩几分钟（向上取整）；不在冷却期返回 null。 */

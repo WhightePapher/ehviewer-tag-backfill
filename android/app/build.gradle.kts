@@ -71,4 +71,7 @@ dependencies {
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.jetbrains.kotlin:kotlin-test-junit:2.0.21")
+    // 只在 JVM 单测里用：直接打开 fixtures/sxj_sample_eh.db（真实 SQLite 文件），
+    // 生产代码走 Android 的 SQLiteDatabase.openDatabase。
+    testImplementation("org.xerial:sqlite-jdbc:3.46.1.3")
 }

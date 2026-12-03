@@ -4,7 +4,8 @@
 **EHLocal 负责在手机上按「类型 + 标签 + 关键词」快速找到某一本，点开看原图**。
 
 它**只读** `/sdcard/EHViewer/download`：不写、不改名、不移动、不删除其中任何文件，
-也不读写 EhViewer（绿e）自己的数据库。索引和缩略图全部落在 App 私有目录。
+也不会自己去翻 EhViewer（绿e）的数据库目录 —— 只有你在「导入标签」里通过系统文件选择器
+**亲手选中的**那个 `eh.db`（或导出 JSON）会被只读一次，全程不联网。
 
 ## 构建
 
@@ -14,7 +15,7 @@
 cd android
 export ANDROID_HOME=/path/to/android-sdk
 export ANDROID_SDK_ROOT=$ANDROID_HOME
-./gradlew testDebugUnitTest        # 76 个 JVM 单测
+./gradlew testDebugUnitTest        # 87 个 JVM 单测
 ./gradlew assembleDebug            # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleRelease          # app/build/outputs/apk/release/app-release.apk
 ```
@@ -36,13 +37,21 @@ adb install -r app-debug.apk
    不想给这个权限就点「目录授权 (SAF)」选同一个 `EHViewer/download` 文件夹。
 2. 授权后自动开始扫描；冷启动先用数据库缓存**秒开列表**，后台只补扫新增目录和
    `mtime` 变化的目录（设置页保留「全量重新扫描」入口）。
-3. 点「更新标签」：**温和模式** —— 25 个一批、批间隔 2.0s + 0~300ms 抖动，
+3. **先导入标签（推荐，零网络）**：设置页 →「导入标签」→ 选绿e 导出的 `eh.db` 或导入用 JSON。
+   - 按 `gid` 和本地库对齐，写入标签（`namespace:tag` 小写）、类型（SXJ 的 `DOWNLOADS.CATEGORY`
+     是位标志，按 `EhConfig` 常量映射）、空着的标题 / 日文标题 / token；
+   - 导入的行记 `tag_state=3`（imported），「更新标签」不会再请求它们；已有标题 / 分类不覆盖；
+   - 结果形如 `导入完成：匹配 774 本 / 新增标签 774 / 补齐 token 9 / 跳过（库里没有）1271`，
+     重复导入数字不变、标签不堆；
+   - 只读你选的那个文件（SQLite 先复制到 App 私有缓存再只读打开，读完删掉），不发任何 HTTP 请求。
+4. 点「更新标签」：**温和模式** —— 25 个一批、批间隔 2.0s + 0~300ms 抖动，
    单次最多 200 本，每批落库，中断后再点就是断点续跑。
    - 连续 3 批失败、或响应体里出现 `banned` → 立即熔断，不再发请求；
    - 被限流时从页面文本解析 `The ban expires in X hours Y minutes`，把冷却期写进
      SharedPreferences；冷却期内点「更新标签 / 重试失败」只弹提示，一个请求都不发；
    - 失败条目可以点「重试失败 n」手动重发；已成功（`tag_state=1`）的永不重发。
-4. 没有 `.ehviewer` 的书拿不到 token：卡片左上角标「无 token」，设置页显示总数。
+5. 没有 `.ehviewer` 的书拿不到 token：卡片左上角标「无 token」，设置页显示总数。
+   这类书如果绿e 的 `DOWNLOADS.TOKEN` 里有 token，「导入标签」会一并补上，之后也能走 gdata。
 
 ## 权限说明
 
@@ -80,8 +89,10 @@ android/app/src/main/java/com/whightepapher/ehlocal/
 │   ├── FetchErrors.kt     限流页解析（cooldownUntil）+ 可读错误文本
 │   ├── LibraryQuery.kt    关键词 AND、类型多选、标签「同命名空间 OR / 跨命名空间 AND」
 │   ├── Tags.kt            标签命名空间与存储编码
+│   ├── SxjImport.kt       绿e(SXJ) eh.db / JSON 的标签拆分、category 位标志、导入合并计划
+│   ├── LibrarySql.kt      galleries 建表 SQL + 扫描/导入要写的列（JVM 单测共用）
 │   ├── Json.kt / HtmlText.kt  极简 JSON 解析、HTML 实体还原
-├── data/    Android 层：SQLite 索引、扫描器（原始路径 + SAF）、缩略图、设置
+├── data/    Android 层：SQLite 索引、扫描器（原始路径 + SAF）、缩略图、设置、SxjImportSource（SAF 只读导入）
 └── ui/      Compose：列表（两列网格）、筛选芯片、标签面板、设置页
 ```
 
@@ -113,4 +124,7 @@ android/app/src/main/java/com/whightepapher/ehlocal/
 gdata 请求构造与响应解析（HTML 转义、`gid` 错误、顶层错误、非 JSON 响应带 HTTP 码）、
 批大小 25 / 200 本上限 / 2.0s + 抖动 / 连续 3 批熔断 / `banned` 熔断与冷却解析 /
 4xx 不重试 / 5xx 退避重试 / 断点续跑 / 取消、
-检索（关键词 AND、类型多选、标签同命名空间 OR 与跨命名空间 AND、标签频次统计）。
+检索（关键词 AND、类型多选、标签同命名空间 OR 与跨命名空间 AND、标签频次统计）、
+绿e 离线导入（用 `app/src/test/resources/sxj_sample_eh.db` 真实 SQLite 文件 + 手写 JSON：
+标签按命名空间拆分、`None` 当空、category 位标志 1/2/4/8/16/32/256/1024、
+空标题/token 才补、已有值不覆盖、`tag_state=3`、重复导入数字与标签不变、重扫不抹掉导入的 token）。

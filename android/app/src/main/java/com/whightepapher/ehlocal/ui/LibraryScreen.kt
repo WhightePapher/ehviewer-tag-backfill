@@ -157,7 +157,7 @@ fun LibraryScreen(
                         Column {
                             Text("EHLocal", fontWeight = FontWeight.SemiBold)
                             Text(
-                                "${stats.total} 本 · 已有标签 ${stats.withTags}",
+                                "${stats.total} 本 · 已有标签 ${stats.withTags}/${stats.total}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

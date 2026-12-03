@@ -32,7 +32,7 @@ data class LibraryItem(
     /** 卡片第二行右侧的页数文字，空串表示没有页数。 */
     val subtitle: String = pages?.let { "$it 页" }.orEmpty()
 
-    val hasTags: Boolean get() = tagState == TAG_OK
+    val hasTags: Boolean get() = tagState == TAG_OK || tagState == TAG_IMPORTED
 
     /** 没有 `.ehviewer` 的书拿不到 token，永远拉不到标签 —— 列表里要标出来。 */
     val hasToken: Boolean = !token.isNullOrBlank()
@@ -61,6 +61,9 @@ data class LibraryItem(
         const val TAG_NONE = 0
         const val TAG_OK = 1
         const val TAG_FAILED = 2
+
+        /** 从绿e（SXJ）的 eh.db / JSON 离线导入的标签；不再进 gdata 的待抓列表。 */
+        const val TAG_IMPORTED = 3
     }
 }
 

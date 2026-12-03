@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "source": "ehviewer_sxj",
+  "galleries": [
+    {
+      "gid": 200001,
+      "token": "tok200001",
+      "title": "JSON Doujinshi Sample",
+      "title_jpn": "JSON 同人誌",
+      "category": "Doujinshi",
+      "tags": ["female:big breasts", "parody:touhou project", "language:chinese", "None", "  "]
+    },
+    {
+      "gid": 200002,
+      "token": "",
+      "title": "",
+      "category": "artistcg",
+      "tags": ["Artist:Someone", "mixed:None"]
+    },
+    {
+      "gid": 200003,
+      "category": "不认识的分类",
+      "tags": []
+    }
+  ]
+}

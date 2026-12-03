@@ -35,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.data.AppSettings
+import com.whightepapher.ehlocal.data.ImportState
 import java.util.Locale
 import kotlin.math.ceil
 
@@ -46,11 +47,13 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onRequestPermission: () -> Unit,
     onPickSaf: () -> Unit,
+    onPickImport: () -> Unit,
 ) {
     val rootPath by viewModel.rootPath.collectAsStateWithLifecycle()
     val proxy by viewModel.proxy.collectAsStateWithLifecycle()
     val safTree by viewModel.safTree.collectAsStateWithLifecycle()
     val stats by viewModel.stats.collectAsStateWithLifecycle()
+    val importState by viewModel.importState.collectAsStateWithLifecycle()
     val cooldownUntil by viewModel.cooldownUntil.collectAsStateWithLifecycle()
     val cooldownMinutes = if (cooldownUntil > System.currentTimeMillis()) {
         ceil((cooldownUntil - System.currentTimeMillis()) / 60_000.0).toInt().coerceAtLeast(1)
@@ -176,6 +179,45 @@ fun SettingsScreen(
 
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
+            Text("导入标签（离线）", style = MaterialTheme.typography.titleSmall)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "从绿e（com.xjs.ehviewer）的 eh.db 或导入用 JSON 里按 gid 取标签、分类、标题和 token。" +
+                    "全程不联网，只读你选的这个文件（不改它）；已有标题/分类不会被覆盖；" +
+                    "导入的行记「已导入」，gdata 不会再请求它们。",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(8.dp))
+            Button(
+                onClick = onPickImport,
+                enabled = importState !is ImportState.Running,
+            ) {
+                Text(if (importState is ImportState.Running) "导入中…" else "选择 eh.db / JSON")
+            }
+            when (val state = importState) {
+                is ImportState.Running -> Text(
+                    "正在读文件、按 gid 匹配本地库…",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+
+                is ImportState.Done -> Text(
+                    "${state.summary.message}\n来源：${state.fileName}（${state.sourceRows} 条）",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+
+                is ImportState.Failed -> Text(
+                    "导入失败：${state.message}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                )
+
+                ImportState.Idle -> Unit
+            }
+
+            HorizontalDivider(Modifier.padding(vertical = 16.dp))
+
             Text("缩略图缓存", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             Text(
@@ -194,8 +236,9 @@ fun SettingsScreen(
             HorizontalDivider(Modifier.padding(vertical = 16.dp))
 
             Text(
-                "EHLocal 是只读浏览器：不会写入、改名、移动或删除下载目录里的任何文件，" +
-                    "也不会读写 EhViewer 的数据库。所有索引与缩略图都在 App 私有目录。",
+                "EHLocal 是只读浏览器：不会写入、改名、移动或删除下载目录里的任何文件。" +
+                    "导入标签时只读你通过系统文件选择器选中的那个文件（绿e 的 eh.db / JSON），" +
+                    "不会自己去翻绿e 的数据库目录。所有索引与缩略图都在 App 私有目录。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

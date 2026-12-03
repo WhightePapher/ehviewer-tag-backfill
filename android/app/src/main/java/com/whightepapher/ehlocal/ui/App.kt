@@ -1,7 +1,10 @@
 package com.whightepapher.ehlocal.ui
 
 import android.Manifest
+import android.content.Context
+import android.net.Uri
 import android.os.Build
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -96,6 +99,14 @@ fun EhlocalRoot() {
 
     val pickSaf: () -> Unit = { safLauncher.launch(null) }
 
+    // 导入标签：ACTION_OPEN_DOCUMENT 选 eh.db / JSON，只读一次，全程不联网。
+    val importLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importTags(uri, displayNameOf(context, uri))
+    }
+    val pickImport: () -> Unit = { importLauncher.launch(arrayOf("*/*")) }
+
     // 冷启动：列表先用数据库缓存秒开，再后台增量补扫（只处理新增 / mtime 变化的目录）。
     // 数据库为空时 knownMtimes 为空，等价于全量，所以第一次装机也能扫全。
     LaunchedEffect(storageGranted) {
@@ -109,6 +120,7 @@ fun EhlocalRoot() {
             onBack = { screen = SCREEN_LIBRARY },
             onRequestPermission = requestPermission,
             onPickSaf = pickSaf,
+            onPickImport = pickImport,
         )
 
         else -> LibraryScreen(
@@ -119,4 +131,13 @@ fun EhlocalRoot() {
             onOpenSettings = { screen = SCREEN_SETTINGS },
         )
     }
+}
+
+/** SAF Uri 的显示名（只用来判断 .db / .json，以及结果里告诉用户选了什么）。 */
+private fun displayNameOf(context: Context, uri: Uri): String? = try {
+    context.contentResolver
+        .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+} catch (_: Exception) {
+    null
 }
