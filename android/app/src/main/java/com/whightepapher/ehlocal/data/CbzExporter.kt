@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
+import com.whightepapher.ehlocal.core.BatchExportSummary
 import com.whightepapher.ehlocal.core.CbzCancelledException
 import com.whightepapher.ehlocal.core.CbzImages
 import com.whightepapher.ehlocal.core.CbzNames
@@ -20,7 +21,6 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
 import java.io.OutputStream
-import java.util.Locale
 
 /** 导出过程对外暴露的状态（UI 直接显示）。 */
 sealed interface ExportState {
@@ -51,6 +51,40 @@ sealed interface ExportState {
 
     /** 用户返回键取消：写了一半的文件已经删掉。 */
     data class Cancelled(val deletedPartial: Boolean) : ExportState
+}
+
+/**
+ * 多选批量导出的状态（串行：一本导完再导下一本）。
+ *
+ * 每本书内部的预扫/写入进度复用 [ExportState.Running] 的 [ExportState.Phase]，
+ * 外面再套一层「第几本 / 共几本」，UI 就能拼出
+ * `正在导出 3/12：书名… (45/196)`。
+ */
+sealed interface BatchExportState {
+    data object Idle : BatchExportState
+
+    /** 开跑前的预扫：估算总大小 + 查可用空间。 */
+    data class Checking(val total: Int) : BatchExportState
+
+    /** 空间不够：等用户确认「仍要继续」；[items] 暂存在仓库里。 */
+    data class SpaceWarning(val neededBytes: Long, val availableBytes: Long, val total: Int) : BatchExportState
+
+    data class Running(
+        /** 当前第几本（1 起）。 */
+        val index: Int,
+        val total: Int,
+        val title: String,
+        val phase: ExportState.Phase,
+        /** 当前这本已写页数 / 总页数。 */
+        val done: Int,
+        val pages: Int,
+        val succeeded: Int,
+        val failed: Int,
+    ) : BatchExportState
+
+    data class Done(val summary: BatchExportSummary) : BatchExportState
+
+    data class Cancelled(val summary: BatchExportSummary) : BatchExportState
 }
 
 /** 导出失败且原因可以直接给用户看（定义在 core，SAF 与本地两种实现共用）。 */
@@ -147,6 +181,30 @@ class CbzExporter(
         }
     }
 
+    /**
+     * 批量导出前的空间预估：各目录里**会被打包的图片**（跳过隐藏文件/非图片）大小之和。
+     * CBZ 用 STORED 不压缩，所以图片大小之和基本就是 cbz 大小。
+     * 目录不存在/读不到就按 0 算 —— 那本书稍后正式导出时会报出自己的失败原因。
+     */
+    fun estimateBytes(items: List<LibraryItem>): Long = items.sumOf { item ->
+        runCatching {
+            val source = openSource(item.dirname)
+            try {
+                source.imageBytes()
+            } finally {
+                source.close()
+            }
+        }.getOrDefault(0L)
+    }
+
+    /** 目标分区可用空间；SAF 导出的目录拿不到 statvfs，返回 -1 表示「不知道，别拦」。 */
+    fun availableBytes(): Long {
+        if (settings.exportTreeUri != null) return -1
+        val dir = File(settings.exportDirPath)
+        val anchor = if (dir.exists()) dir else dir.parentFile ?: dir
+        return runCatching { anchor.usableSpace }.getOrDefault(-1L)
+    }
+
     // ---------------------------------------------------------------- 源目录
 
     private interface PageHandle {
@@ -158,6 +216,10 @@ class CbzExporter(
         val displayPath: String
         fun entries(): List<DirEntry>
         fun handle(name: String): PageHandle
+
+        /** 这本会被打进去的图片总字节数（只 stat，不读内容）。 */
+        fun imageBytes(): Long
+
         fun close() {}
     }
 
@@ -183,6 +245,9 @@ class CbzExporter(
                     override fun open(): InputStream = FileInputStream(file)
                 }
             }
+
+            override fun imageBytes(): Long =
+                CbzImages.select(entries()).sumOf { File(dir, it).length() }
         }
     }
 
@@ -206,6 +271,9 @@ class CbzExporter(
                         resolver.openInputStream(doc.uri) ?: throw java.io.IOException("打不开源图片：$name")
                 }
             }
+
+            override fun imageBytes(): Long =
+                CbzImages.select(entries()).sumOf { dir.findFile(it)?.length() ?: 0L }
         }
     }
 
@@ -325,11 +393,7 @@ class CbzExporter(
         /** 有些文件管理器按 mime 补后缀，用通用二进制类型最安全。 */
         private const val MIME_CBZ = "application/octet-stream"
 
-        fun formatBytes(bytes: Long): String {
-            if (bytes < 1024) return "$bytes B"
-            val mb = bytes / 1024.0 / 1024.0
-            if (mb < 1) return String.format(Locale.US, "%.0f KB", bytes / 1024.0)
-            return String.format(Locale.US, "%.1f MB", mb)
-        }
+        /** 兼容旧调用点：格式化实现已经挪到 core 的 [com.whightepapher.ehlocal.core.ExportBytes]。 */
+        fun formatBytes(bytes: Long): String = com.whightepapher.ehlocal.core.ExportBytes.format(bytes)
     }
 }

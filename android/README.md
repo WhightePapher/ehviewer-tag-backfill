@@ -15,7 +15,7 @@
 cd android
 export ANDROID_HOME=/path/to/android-sdk
 export ANDROID_SDK_ROOT=$ANDROID_HOME
-./gradlew testDebugUnitTest        # 87 个 JVM 单测
+./gradlew testDebugUnitTest        # 129 个 JVM 单测（debug+release 各一遍）
 ./gradlew assembleDebug            # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleRelease          # app/build/outputs/apk/release/app-release.apk
 ```
@@ -91,6 +91,10 @@ android/app/src/main/java/com/whightepapher/ehlocal/
 │   ├── Tags.kt            标签命名空间与存储编码
 │   ├── SxjImport.kt       绿e(SXJ) eh.db / JSON 的标签拆分、category 位标志、导入合并计划
 │   ├── LibrarySql.kt      galleries 建表 SQL + 扫描/导入要写的列（JVM 单测共用）
+│   ├── CbzExport.kt       CBZ 文件名（清洗 + 边界截断）、图片筛选排序、ComicInfo.xml
+│   ├── CbzWriter.kt       流式 STORED zip 写入 + CRC 预扫（64KB 缓冲）
+│   ├── BatchExport.kt     批量导出的结果汇总 / 空间检查 / 字节数格式化
+│   ├── BatchRun.kt        串行批量调度（失败继续、取消只停当前这本）
 │   ├── Json.kt / HtmlText.kt  极简 JSON 解析、HTML 实体还原
 ├── data/    Android 层：SQLite 索引、扫描器（原始路径 + SAF）、缩略图、设置、SxjImportSource（SAF 只读导入）
 └── ui/      Compose：列表（两列网格）、筛选芯片、标签面板、设置页
@@ -127,4 +131,6 @@ gdata 请求构造与响应解析（HTML 转义、`gid` 错误、顶层错误、
 检索（关键词 AND、类型多选、标签同命名空间 OR 与跨命名空间 AND、标签频次统计）、
 绿e 离线导入（用 `app/src/test/resources/sxj_sample_eh.db` 真实 SQLite 文件 + 手写 JSON：
 标签按命名空间拆分、`None` 当空、category 位标志 1/2/4/8/16/32/256/1024、
-空标题/token 才补、已有值不覆盖、`tag_state=3`、重复导入数字与标签不变、重扫不抹掉导入的 token）。
+空标题/token 才补、已有值不覆盖、`tag_state=3`、重复导入数字与标签不变、重扫不抹掉导入的 token）、
+CBZ 文件名（非法字符换 `_`、空白压缩、80 字边界截断含全角 `】`、无边界硬切、空标题兜底 gid、
+重名覆盖 vs 编号）、批量导出（结果汇总文案、空间检查、串行顺序、失败继续、取消只停当前这本）。

@@ -37,6 +37,7 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     val fetchState = repository.fetchState
     val importState = repository.importState
     val exportState = repository.exportState
+    val batchState = repository.batchState
     val cooldownUntil = repository.cooldownUntil
     val covers: CoverStore = repository.covers
 
@@ -159,6 +160,29 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearExportState() {
         repository.clearExportState()
+    }
+
+    /** 多选批量导出（串行）：点「导出」直接开跑，不弹框。 */
+    fun exportBatch(items: List<LibraryItem>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch { repository.exportBatch(items) }
+    }
+
+    /** 空间不足提示里点「仍要继续」。 */
+    fun confirmBatchSpace() {
+        viewModelScope.launch { repository.confirmBatchSpace() }
+    }
+
+    fun dismissBatchSpace() {
+        repository.dismissBatchSpace()
+    }
+
+    fun cancelBatch() {
+        repository.cancelBatch()
+    }
+
+    fun clearBatchState() {
+        repository.clearBatchState()
     }
 
     fun clearCooldown() {

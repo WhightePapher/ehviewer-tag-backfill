@@ -4,6 +4,7 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.DropdownMenu
@@ -78,6 +80,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.TagStat
+import com.whightepapher.ehlocal.data.BatchExportState
 import com.whightepapher.ehlocal.data.CoverStore
 import com.whightepapher.ehlocal.data.CbzExporter
 import com.whightepapher.ehlocal.data.ExportState
@@ -106,6 +109,7 @@ fun LibraryScreen(
     val fetchState by viewModel.fetchState.collectAsStateWithLifecycle()
     val cooldownUntil by viewModel.cooldownUntil.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
+    val batchState by viewModel.batchState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var sheetNamespace by remember { mutableStateOf<String?>(null) }
@@ -117,8 +121,11 @@ fun LibraryScreen(
     var menuTarget by remember { mutableStateOf<LibraryItem?>(null) }
     var menuAnchor by remember { mutableStateOf(IntOffset.Zero) }
 
+    // 多选导出的选择模式（只影响点卡片的行为，搜索/筛选照常用）。
+    val selection = remember { SelectionModel() }
+
     // 卡片只拿这一个稳定对象，不再每个 item 各系三个 lambda。
-    val actions = remember(context, clipboard, viewModel) {
+    val actions = remember(context, clipboard, viewModel, selection) {
         CardActions(
             onOpen = { item ->
                 val opened = Opener.openImage(context, item.coverRef.orEmpty())
@@ -144,6 +151,10 @@ fun LibraryScreen(
                     viewModel.export(item)
                 }
             },
+            onBatchSelect = { item ->
+                // 长按的那本先勾上，进选择模式就有 1 本，不用再点一次
+                selection.startWith(item)
+            },
             onLongPress = { item, anchor ->
                 menuAnchor = anchor
                 menuTarget = item
@@ -162,7 +173,17 @@ fun LibraryScreen(
     }
 
     // 导出中按返回键 = 取消：停下并删掉写了一半的文件（不退出 App）。
-    BackHandler(enabled = exportState is ExportState.Running) { viewModel.cancelExport() }
+    // 多选模式下返回键 = 退出选择模式（批量导出进行中则先取消当前这本）。
+    val batchRunning = batchState is BatchExportState.Running || batchState is BatchExportState.Checking
+    BackHandler(
+        enabled = batchRunning || exportState is ExportState.Running || selection.active,
+    ) {
+        when {
+            batchRunning -> viewModel.cancelBatch()
+            exportState is ExportState.Running -> viewModel.cancelExport()
+            else -> selection.clear()
+        }
+    }
 
     LaunchedEffect(exportState) {
         when (val state = exportState) {
@@ -181,21 +202,47 @@ fun LibraryScreen(
             topBar = {
                 TopAppBar(
                     title = {
-                        Column {
-                            Text("EHLocal", fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "${stats.total} 本 · 已有标签 ${stats.withTags}/${stats.total}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
+                        if (selection.active) {
+                            Text("已选 ${selection.count} 本", fontWeight = FontWeight.SemiBold)
+                        } else {
+                            Column {
+                                Text("EHLocal", fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${stats.total} 本 · 已有标签 ${stats.withTags}/${stats.total}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
                         }
                     },
                     actions = {
-                        IconButton(onClick = { viewModel.scan(incremental = true) }) {
-                            Icon(Icons.Filled.Refresh, contentDescription = "重新扫描（增量）")
-                        }
-                        IconButton(onClick = onOpenSettings) {
-                            Icon(Icons.Filled.Settings, contentDescription = "设置")
+                        if (selection.active) {
+                            TextButton(onClick = {
+                                // 只选当前屏幕里看得到的那些（滚动一下再点可以继续加）
+                                val visible = gridState.layoutInfo.visibleItemsInfo
+                                    .mapNotNull { info -> items.getOrNull(info.index) }
+                                selection.addAll(visible)
+                            }) { Text("全选本页") }
+                            TextButton(
+                                onClick = {
+                                    val picked = selection.chosen
+                                    if (picked.isEmpty()) {
+                                        toast(context, "先选几本再导出")
+                                    } else {
+                                        selection.clear()
+                                        viewModel.exportBatch(picked)
+                                    }
+                                },
+                                enabled = selection.count > 0,
+                            ) { Text("导出") }
+                            TextButton(onClick = { selection.clear() }) { Text("取消") }
+                        } else {
+                            IconButton(onClick = { viewModel.scan(incremental = true) }) {
+                                Icon(Icons.Filled.Refresh, contentDescription = "重新扫描（增量）")
+                            }
+                            IconButton(onClick = onOpenSettings) {
+                                Icon(Icons.Filled.Settings, contentDescription = "设置")
+                            }
                         }
                     },
                 )
@@ -222,6 +269,11 @@ fun LibraryScreen(
                     state = exportState,
                     onCancel = viewModel::cancelExport,
                     onDismiss = viewModel::clearExportState,
+                )
+
+                BatchExportBar(
+                    state = batchState,
+                    onCancel = viewModel::cancelBatch,
                 )
 
                 LazyRow(
@@ -296,6 +348,7 @@ fun LibraryScreen(
                                     item = item,
                                     covers = viewModel.covers,
                                     actions = actions,
+                                    selection = selection,
                                 )
                             }
                         }
@@ -312,6 +365,49 @@ fun LibraryScreen(
                     item = target,
                     onDismiss = { menuTarget = null },
                     actions = actions,
+                )
+            }
+        }
+
+        // 空间不够才弹：确认后继续，取消就什么都不做（一本都还没开始）。
+        val spaceWarning = batchState as? BatchExportState.SpaceWarning
+        if (spaceWarning != null) {
+            AlertDialog(
+                onDismissRequest = viewModel::dismissBatchSpace,
+                title = { Text("空间可能不够") },
+                text = {
+                    Text(
+                        com.whightepapher.ehlocal.core.BatchSpace.message(
+                            needed = spaceWarning.neededBytes,
+                            available = spaceWarning.availableBytes,
+                        ) + "\n共 ${spaceWarning.total} 本。中途某一本写不进去会记下原因、继续下一本。",
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = viewModel::confirmBatchSpace) { Text("仍要继续") }
+                },
+                dismissButton = {
+                    TextButton(onClick = viewModel::dismissBatchSpace) { Text("不要了") }
+                },
+            )
+        }
+
+        // 批量结束（成功/取消）都弹结果：成功 X / 失败 Y + 每本失败原因。
+        val finished = batchState
+        if (finished is BatchExportState.Done || finished is BatchExportState.Cancelled) {
+            val summary = when (finished) {
+                is BatchExportState.Done -> finished.summary
+                is BatchExportState.Cancelled -> finished.summary
+                else -> null
+            }
+            if (summary != null) {
+                AlertDialog(
+                    onDismissRequest = viewModel::clearBatchState,
+                    title = { Text("批量导出") },
+                    text = { Text(summary.report()) },
+                    confirmButton = {
+                        TextButton(onClick = viewModel::clearBatchState) { Text("知道了") }
+                    },
                 )
             }
         }
@@ -355,8 +451,50 @@ private class CardActions(
     val onCopyUrl: (LibraryItem) -> Unit,
     val onCopyGid: (LibraryItem) -> Unit,
     val onExport: (LibraryItem) -> Unit,
+    /** 长按菜单「多选导出」：以这本为起点进入选择模式。 */
+    val onBatchSelect: (LibraryItem) -> Unit,
     val onLongPress: (LibraryItem, IntOffset) -> Unit,
 )
+
+/**
+ * 选择模式的状态。用普通 `mutableStateOf` 而不是把 Set 一路传下去：
+ * 卡片只在「模式切换」和「自己是否被选中」这两种情况需要重组，
+ * 搜索框/筛选条完全不受影响。
+ */
+@Stable
+private class SelectionModel {
+    var active by mutableStateOf(false)
+        private set
+
+    /** dirname → 书。存对象而不是只存 key：筛选条件变了也不会把已选的书弄丢。 */
+    var picked by mutableStateOf<Map<String, LibraryItem>>(emptyMap())
+        private set
+
+    val count: Int get() = picked.size
+
+    val chosen: List<LibraryItem> get() = picked.values.toList()
+
+    fun contains(dirname: String): Boolean = dirname in picked
+
+    fun startWith(item: LibraryItem) {
+        active = true
+        picked = mapOf(item.dirname to item)
+    }
+
+    fun toggle(item: LibraryItem) {
+        picked = if (item.dirname in picked) picked - item.dirname else picked + (item.dirname to item)
+    }
+
+    fun addAll(more: Collection<LibraryItem>) {
+        if (more.isEmpty()) return
+        picked = picked + more.associateBy { it.dirname }
+    }
+
+    fun clear() {
+        active = false
+        picked = emptyMap()
+    }
+}
 
 /** 卡片在窗口里的位置。故意不是 State：滚动时它每帧都变，写成 State 会引发重组风暴。 */
 private class AnchorHolder {
@@ -569,13 +707,21 @@ private fun GalleryCard(
     item: LibraryItem,
     covers: CoverStore,
     actions: CardActions,
+    selection: SelectionModel,
 ) {
     val anchor = remember { AnchorHolder() }
+    val selecting = selection.active
+    val checked = selecting && selection.contains(item.dirname)
+    val shape = RoundedCornerShape(10.dp)
 
     Column(
         Modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(shape)
             .background(MaterialTheme.colorScheme.surface)
+            .then(
+                // 选中态：明显的一圈主色描边（卡片本身不加 padding，描边不挤内容）
+                if (checked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier,
+            )
             .onGloballyPositioned { coordinates ->
                 // 菜单弹在长按的那张卡上：锚点取卡片靠上部的位置。
                 val origin = coordinates.positionInRoot()
@@ -585,8 +731,13 @@ private fun GalleryCard(
                 )
             }
             .combinedClickable(
-                onClick = { actions.onOpen(item) },
-                onLongClick = { actions.onLongPress(item, anchor.position) },
+                onClick = {
+                    if (selection.active) selection.toggle(item) else actions.onOpen(item)
+                },
+                onLongClick = {
+                    if (selection.active) selection.toggle(item)
+                    else actions.onLongPress(item, anchor.position)
+                },
             ),
     ) {
         Box {
@@ -606,6 +757,19 @@ private fun GalleryCard(
                         .clip(RoundedCornerShape(4.dp))
                         .background(MaterialTheme.colorScheme.error.copy(alpha = 0.9f))
                         .padding(horizontal = 5.dp, vertical = 1.dp),
+                )
+            }
+            if (checked) {
+                Text(
+                    "✓ 已选",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(MaterialTheme.colorScheme.primary)
+                        .padding(horizontal = 7.dp, vertical = 2.dp),
                 )
             }
         }
@@ -690,6 +854,10 @@ private fun GalleryMenu(item: LibraryItem, onDismiss: () -> Unit, actions: CardA
             onClick = { onDismiss(); actions.onExport(item) },
         )
         DropdownMenuItem(
+            text = { Text("多选导出") },
+            onClick = { onDismiss(); actions.onBatchSelect(item) },
+        )
+        DropdownMenuItem(
             text = { Text("复制目录路径") },
             onClick = { onDismiss(); actions.onCopyPath(item) },
         )
@@ -767,6 +935,69 @@ private fun TagFilterSheet(
 private fun exportDoneMessage(state: ExportState.Done): String =
     "已导出：${state.path}（${CbzExporter.formatBytes(state.sizeBytes)}，${state.pages} 页）" +
         if (state.overwritten) "（已覆盖同名文件）" else ""
+
+/**
+ * 批量导出的一行状态：`正在导出 3/12：书名… (45/196)`，右侧「取消」。
+ * 结果和空间提示都走对话框，这里只在跑的时候占一行。
+ */
+@Composable
+private fun BatchExportBar(state: BatchExportState, onCancel: () -> Unit) {
+    when (state) {
+        BatchExportState.Idle -> Unit
+
+        is BatchExportState.Checking -> Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "正在估算空间（共 ${state.total} 本）…",
+                style = MaterialTheme.typography.labelMedium,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onCancel) { Text("取消") }
+        }
+
+        is BatchExportState.SpaceWarning -> Unit
+
+        is BatchExportState.Running -> {
+            val percent = if (state.pages > 0) state.done.toFloat() / state.pages else 0f
+            Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
+                LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth())
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        buildString {
+                            append("正在导出 ")
+                            append(state.index).append('/').append(state.total).append("：")
+                            append(shortTitle(state.title))
+                            if (state.pages > 0) {
+                                if (state.phase == ExportState.Phase.Prepare) append("（统计 ")
+                                else append(" (")
+                                append(state.done).append('/').append(state.pages)
+                                append(if (state.phase == ExportState.Phase.Prepare) "）" else ")")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "成功 ${state.succeeded} / 失败 ${state.failed}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    TextButton(onClick = onCancel) { Text("取消") }
+                }
+            }
+        }
+
+        is BatchExportState.Done, is BatchExportState.Cancelled -> Unit
+    }
+}
+
+/** 进度行里只留 24 个字，长标题不至于把「(45/196)」挤出去。 */
+private fun shortTitle(title: String): String =
+    if (title.length <= 24) title else title.take(24) + "…"
 
 /** 导出进度条 / 结果一行：导出中显示「正在导出 37/196 …」，可直接取消。 */
 @Composable

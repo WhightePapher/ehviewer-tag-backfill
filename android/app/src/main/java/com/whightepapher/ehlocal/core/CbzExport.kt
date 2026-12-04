@@ -18,19 +18,83 @@ object CbzNames {
     private const val ILLEGAL = "/\\:*?\"<>|"
 
     /**
-     * 标题清洗：去掉 `/ \ : * ? " < > |`、所有控制字符（含换行/制表），
-     * 截到 [MAX_TITLE_CHARS] 个字符并去掉首尾空白。
+     * 超长标题在哪里断开，**顺序即优先级**：空格 → `]` → `)` → `】` → `-` → `_`。
+     * 空白放在最前是因为「断开词」比「断开括号」更自然；括号类留在后面兜住
+     * `... [Chi` 这种半截方括号。
      */
-    fun sanitizeTitle(raw: String?): String {
+    private val BOUNDARIES = listOf(' ', ']', ')', '】', '-', '_')
+
+    /** 截断后要抹掉的尾部字符：空白 + 分隔符 + 悬空的开括号。 */
+    private fun isTailJunk(ch: Char): Boolean =
+        ch.isWhitespace() || ch == '-' || ch == '_' || ch == '.' || ch == ',' || ch == ';' ||
+            ch == '(' || ch == '[' || ch == '【' || ch == '（'
+
+    /**
+     * 第 1、2 步：非法字符 `/ \ : * ? " < > |` 与控制字符换成 `_`，
+     * 连续空白压成一个空格，去掉首尾空白与尾部多余的 `.`。
+     *
+     * 只剩 `_` / `.` / 空格（原标题全是非法字符）时返回空串 —— 这种名字没有信息，
+     * 交给 gid 兜底，不要留个 `___` 给用户。
+     */
+    fun cleanTitle(raw: String?): String {
         val text = raw.orEmpty()
         val sb = StringBuilder(text.length)
+        var lastSpace = false
         for (ch in text) {
-            if (ch in ILLEGAL) continue
-            if (ch.code < 0x20 || ch.code == 0x7F) continue
-            sb.append(ch)
+            // 换行/制表/全角空格都是空白，先压成空格；剩下的控制字符（\u0001 之类）才换 `_`
+            val out = when {
+                ch.isWhitespace() -> ' '
+                ch in ILLEGAL -> '_'
+                ch.code < 0x20 || ch.code == 0x7F -> '_'
+                else -> ch
+            }
+            if (out.isWhitespace()) {
+                if (!lastSpace) sb.append(' ')
+                lastSpace = true
+            } else {
+                sb.append(out)
+                lastSpace = false
+            }
         }
-        return sb.toString().trim().take(MAX_TITLE_CHARS).trim()
+        val trimmed = sb.toString().trim().trimEnd('.').trim()
+        return if (trimmed.all { it == '_' || it == '.' || it == ' ' }) "" else trimmed
     }
+
+    /**
+     * 第 3、4 步：超过 [max] 个字符时，在 [BOUNDARIES] 里按优先级找最后一个边界字符，
+     * 在那里断开（括号类保留边界字符本身，空格则直接丢掉）；
+     * 一个边界都没有才硬切 [max]。切完再去掉尾部空白 / 分隔符 / 悬空开括号，
+     * 所以不会留下 `... [Chi` 这种半截括号。
+     */
+    fun truncateAtBoundary(title: String, max: Int = MAX_TITLE_CHARS): String {
+        if (max <= 0) return ""
+        if (title.length <= max) return title
+        val cut = boundaryCut(title, max)
+        return trimTail(title.substring(0, cut))
+    }
+
+    private fun boundaryCut(text: String, max: Int): Int {
+        for (boundary in BOUNDARIES) {
+            val index = text.lastIndexOf(boundary, max - 1)
+            if (index < 0) continue
+            // `]` `)` `】` 是闭合符号，留着它们；空格只作为断点，不带进文件名。
+            val cut = if (boundary == ' ') index else index + 1
+            if (cut > 0) return cut
+        }
+        var cut = max.coerceAtMost(text.length)
+        // 硬切时别把代理对（emoji）劈成两半，否则文件名会出现乱码方块。
+        if (cut > 1 && Character.isHighSurrogate(text[cut - 1])) cut -= 1
+        return cut
+    }
+
+    private fun trimTail(text: String): String {
+        var end = text.length
+        while (end > 0 && isTailJunk(text[end - 1])) end--
+        return text.substring(0, end).trim()
+    }
+
+    /** 清洗 + 边界截断后的标题（可能为空串，表示只能用 gid）。 */
+    fun sanitizeTitle(raw: String?): String = truncateAtBoundary(cleanTitle(raw))
 
     /** `<gid>-<标题>.cbz`；标题清洗后为空就只留 `<gid>.cbz`。 */
     fun baseName(gid: Long, title: String?): String {

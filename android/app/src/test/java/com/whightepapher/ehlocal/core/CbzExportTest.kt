@@ -17,9 +17,19 @@ class CbzExportTest {
     // ------------------------------------------------------------------ 文件名
 
     @Test
-    fun `sanitize drops illegal chars and control chars`() {
-        val raw = "a/b\\c:d*e?f\"g<h>i|j\nk\tl\u0001m"
-        assertEquals("abcdefghijklm", CbzNames.sanitizeTitle(raw))
+    fun `sanitize replaces illegal chars and control chars with underscore`() {
+        val raw = "a/b\\c:d*e?f\"g<h>i|j\u0001m"
+        assertEquals("a_b_c_d_e_f_g_h_i_j_m", CbzNames.sanitizeTitle(raw))
+        // 换行 / 制表是空白，压成空格而不是留下下划线
+        assertEquals("a b c", CbzNames.sanitizeTitle("a\nb\tc"))
+    }
+
+    @Test
+    fun `sanitize collapses spaces and strips trailing dots`() {
+        assertEquals("a b c", CbzNames.sanitizeTitle("  a   b\t\tc  "))
+        assertEquals("Book", CbzNames.sanitizeTitle("Book..."))
+        // 全角空格也算空白
+        assertEquals("甲 乙", CbzNames.sanitizeTitle("甲\u3000\u3000乙"))
     }
 
     @Test
@@ -28,6 +38,66 @@ class CbzExportTest {
         val clean = CbzNames.sanitizeTitle("  $long  ")
         assertEquals(80, clean.length)
         assertEquals("x", CbzNames.sanitizeTitle(" x "))
+    }
+
+    // ------------------------------------------------------------ 边界截断
+
+    @Test
+    fun `long english title breaks at the last boundary and keeps no half bracket`() {
+        val title =
+            "(Kouroumu 12) [SEACLOUD (Arai Togami)] H Shitai Shitakunai (Touhou Project) [Chinese] [Digital]"
+        assertEquals(
+            "1000533-(Kouroumu 12) [SEACLOUD (Arai Togami)] H Shitai Shitakunai (Touhou Project).cbz",
+            CbzNames.baseName(1000533, title),
+        )
+        // 末尾不能是空格/分隔符/悬空开括号
+        val name = CbzNames.baseName(1000533, title).removePrefix("1000533-").removeSuffix(".cbz")
+        assertFalse(name.endsWith(" "))
+        assertFalse(name.endsWith("["))
+        assertFalse(name.endsWith("("))
+        assertTrue(name.length <= CbzNames.MAX_TITLE_CHARS)
+    }
+
+    @Test
+    fun `cuts at full width closing bracket when there is no space inside 80`() {
+        val title = "あ".repeat(60) + "【" + "い".repeat(10) + "】" + "う".repeat(50)
+        val expected = "あ".repeat(60) + "【" + "い".repeat(10) + "】"
+        assertEquals("77-$expected.cbz", CbzNames.baseName(77, title))
+    }
+
+    @Test
+    fun `cuts at closing square bracket when there is no space`() {
+        val title = "x".repeat(70) + "[tag]" + "y".repeat(40)
+        assertEquals("88-${"x".repeat(70)}[tag].cbz", CbzNames.baseName(88, title))
+    }
+
+    @Test
+    fun `trailing separator left by the cut is trimmed`() {
+        val title = "A".repeat(79) + "-" + "B".repeat(20)
+        assertEquals("99-${"A".repeat(79)}.cbz", CbzNames.baseName(99, title))
+    }
+
+    @Test
+    fun `no boundary at all falls back to a hard cut at 80`() {
+        val title = "W".repeat(200)
+        val name = CbzNames.baseName(1200, title)
+        assertEquals("1200-${"W".repeat(80)}.cbz", name)
+    }
+
+    @Test
+    fun `blank or all illegal title falls back to gid`() {
+        assertEquals("42.cbz", CbzNames.baseName(42, "   "))
+        assertEquals("42.cbz", CbzNames.baseName(42, "///::**"))
+        assertEquals("42.cbz", CbzNames.baseName(42, null))
+        assertEquals("42.cbz", CbzNames.baseName(42, "..."))
+        // 全是空白 + 边界字符也不能切出一个空的「-」名字
+        assertEquals("42.cbz", CbzNames.baseName(42, " ".repeat(200)))
+    }
+
+    @Test
+    fun `truncate keeps short titles untouched`() {
+        assertEquals("Short", CbzNames.truncateAtBoundary("Short"))
+        assertEquals("", CbzNames.truncateAtBoundary("anything", max = 0))
     }
 
     @Test

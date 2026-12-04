@@ -3,6 +3,9 @@ package com.whightepapher.ehlocal.data
 import android.app.Application
 import android.content.Intent
 import android.net.Uri
+import com.whightepapher.ehlocal.core.BatchExportSummary
+import com.whightepapher.ehlocal.core.BatchRunner
+import com.whightepapher.ehlocal.core.BatchSpace
 import com.whightepapher.ehlocal.core.CbzCancelledException
 import com.whightepapher.ehlocal.core.ExportException
 import com.whightepapher.ehlocal.core.GdataBatcher
@@ -109,9 +112,19 @@ class LibraryRepository(private val app: Application) {
     private val _exportState = MutableStateFlow<ExportState>(ExportState.Idle)
     val exportState: StateFlow<ExportState> = _exportState.asStateFlow()
 
+    private val _batchState = MutableStateFlow<BatchExportState>(BatchExportState.Idle)
+    val batchState: StateFlow<BatchExportState> = _batchState.asStateFlow()
+
     /** 导出取消标志：和抓取一样用普通 volatile，不 cancel Job（写盘循环不挂起）。 */
     @Volatile
     private var exportCancel = false
+
+    /** 批量导出的取消标志（同样不 cancel Job：串行循环自己检查）。 */
+    @Volatile
+    private var batchCancel = false
+
+    /** 空间不够时暂存待导出的书，等用户点「仍要继续」。 */
+    private var pendingBatch: List<LibraryItem>? = null
 
     private val _cooldownUntil = MutableStateFlow(settings.cooldownUntil)
     val cooldownUntil: StateFlow<Long> = _cooldownUntil.asStateFlow()
@@ -264,6 +277,8 @@ class LibraryRepository(private val app: Application) {
      */
     suspend fun export(item: LibraryItem) {
         if (_exportState.value is ExportState.Running) return
+        val batch = _batchState.value
+        if (batch is BatchExportState.Running || batch is BatchExportState.Checking) return
         exportCancel = false
         _exportState.value = ExportState.Running(item.displayTitle, ExportState.Phase.Prepare, 0, 0)
         try {
@@ -300,6 +315,110 @@ class LibraryRepository(private val app: Application) {
 
     fun clearExportState() {
         if (_exportState.value !is ExportState.Running) _exportState.value = ExportState.Idle
+    }
+
+    // ------------------------------------------------------------ 多选批量导出
+
+    /**
+     * 多选批量导出：**串行**（一本导完再导下一本），写到和单本导出同一个目标目录。
+     *
+     * 开跑前先估一下总大小：不够就停在 [BatchExportState.SpaceWarning] 等用户确认，
+     * 确认走 [confirmBatchSpace]。单本失败记录原因继续下一本；取消只中断当前这本。
+     */
+    suspend fun exportBatch(items: List<LibraryItem>) {
+        if (items.isEmpty()) return
+        when (_batchState.value) {
+            is BatchExportState.Checking, is BatchExportState.Running -> return
+            else -> Unit
+        }
+        if (_exportState.value is ExportState.Running) return
+        batchCancel = false
+        val exporter = CbzExporter(app, settings)
+        _batchState.value = BatchExportState.Checking(items.size)
+        val (needed, available) = withContext(io) {
+            exporter.estimateBytes(items) to exporter.availableBytes()
+        }
+        if (BatchSpace.needsConfirm(needed, available)) {
+            pendingBatch = items
+            _batchState.value = BatchExportState.SpaceWarning(needed, available, items.size)
+            return
+        }
+        runBatch(items, exporter)
+    }
+
+    /** 用户看过「预计需要 X，可用 Y」后仍然要继续。 */
+    suspend fun confirmBatchSpace() {
+        val items = pendingBatch ?: return
+        pendingBatch = null
+        runBatch(items, CbzExporter(app, settings))
+    }
+
+    /** 空间提示里点「不要了」。 */
+    fun dismissBatchSpace() {
+        pendingBatch = null
+        if (_batchState.value is BatchExportState.SpaceWarning) _batchState.value = BatchExportState.Idle
+    }
+
+    private suspend fun runBatch(items: List<LibraryItem>, exporter: CbzExporter) = withContext(io) {
+        val summary = try {
+            // 串行 / 单本失败继续 / 取消只停当前这本：调度规则全在 BatchRunner（有单测）
+            BatchRunner.run(
+                items = items,
+                gid = { it.gid },
+                title = { it.displayTitle },
+                exportOne = { item, onProgress ->
+                    exporter.export(
+                        item = item,
+                        onState = { state ->
+                            if (state is ExportState.Running) {
+                                onProgress(
+                                    state.done,
+                                    state.total,
+                                    state.phase == ExportState.Phase.Prepare,
+                                )
+                            }
+                        },
+                        isCancelled = { batchCancel },
+                    )
+                },
+                isCancelled = { batchCancel },
+                onProgress = { progress ->
+                    _batchState.value = BatchExportState.Running(
+                        index = progress.index,
+                        total = progress.total,
+                        title = progress.title,
+                        phase = if (progress.preparing) ExportState.Phase.Prepare else ExportState.Phase.Write,
+                        done = progress.done,
+                        pages = progress.pages,
+                        succeeded = progress.succeeded,
+                        failed = progress.failed,
+                    )
+                },
+            )
+        } catch (e: CancellationException) {
+            _batchState.value = BatchExportState.Cancelled(
+                BatchExportSummary(items.size, 0, emptyList(), cancelled = true),
+            )
+            throw e
+        }
+        _batchState.value =
+            if (summary.cancelled) BatchExportState.Cancelled(summary) else BatchExportState.Done(summary)
+    }
+
+    /** 批量导出中点取消：当前这本中断（删 tmp），已完成的保留。 */
+    fun cancelBatch() {
+        when (_batchState.value) {
+            is BatchExportState.Running, is BatchExportState.Checking -> batchCancel = true
+            is BatchExportState.SpaceWarning -> dismissBatchSpace()
+            else -> Unit
+        }
+    }
+
+    fun clearBatchState() {
+        when (_batchState.value) {
+            is BatchExportState.Running, is BatchExportState.Checking -> Unit
+            else -> _batchState.value = BatchExportState.Idle
+        }
     }
 
     /** 记住 SAF 选的导出目录（写权限）：导出时不再弹选择框。 */
