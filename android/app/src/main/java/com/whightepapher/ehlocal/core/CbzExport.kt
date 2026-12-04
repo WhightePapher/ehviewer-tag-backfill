@@ -96,10 +96,13 @@ object CbzNames {
     /** 清洗 + 边界截断后的标题（可能为空串，表示只能用 gid）。 */
     fun sanitizeTitle(raw: String?): String = truncateAtBoundary(cleanTitle(raw))
 
-    /** `<gid>-<标题>.cbz`；标题清洗后为空就只留 `<gid>.cbz`。 */
-    fun baseName(gid: Long, title: String?): String {
+    /**
+     * `<gid>-<标题><ext>`；标题清洗后为空就只留 `<gid><ext>`。
+     * [extension] 默认 `.cbz`，纯图片 ZIP 传 `.zip`（两种包只差后缀与包内是否多一个 xml）。
+     */
+    fun baseName(gid: Long, title: String?, extension: String = EXTENSION): String {
         val clean = sanitizeTitle(title)
-        return if (clean.isEmpty()) "$gid$EXTENSION" else "$gid-$clean$EXTENSION"
+        return if (clean.isEmpty()) "$gid$extension" else "$gid-$clean$extension"
     }
 
     /**
@@ -108,19 +111,24 @@ object CbzNames {
      *  - 同名的前缀就是这本的 gid（重复导出同一本）→ 仍然用它，导出覆盖并在结果里说「已覆盖」；
      *  - 别的书撞了名字 → 依次尝试 ` (2)`、` (3)`…，绝不覆盖别人的文件。
      */
-    fun planName(gid: Long, title: String?, existing: Set<String>): String {
-        val base = baseName(gid, title)
+    fun planName(
+        gid: Long,
+        title: String?,
+        existing: Set<String>,
+        extension: String = EXTENSION,
+    ): String {
+        val base = baseName(gid, title, extension)
         if (base !in existing) return base
-        if (base.startsWith("$gid-") || base == "$gid$EXTENSION") return base
-        return numbered(base, existing)
+        if (base.startsWith("$gid-") || base == "$gid$extension") return base
+        return numbered(base, existing, extension)
     }
 
     /** `xxx.cbz` → `xxx (2).cbz`、`xxx (3).cbz`… 取第一个不冲突的。 */
-    fun numbered(base: String, existing: Set<String>): String {
-        val stem = base.removeSuffix(EXTENSION)
+    fun numbered(base: String, existing: Set<String>, extension: String = EXTENSION): String {
+        val stem = base.removeSuffix(extension)
         var index = 2
         while (true) {
-            val candidate = "$stem ($index)$EXTENSION"
+            val candidate = "$stem ($index)$extension"
             if (candidate !in existing) return candidate
             index++
         }
@@ -152,6 +160,35 @@ object CbzImages {
             .map { it.name }
             .sorted()
             .toList()
+}
+
+/** 纯图片 ZIP 的一个条目：源文件名 → 包内条目名。 */
+data class ZipImage(val sourceName: String, val entryName: String)
+
+/**
+ * 纯图片 ZIP 的包内条目：解开只有图片，没有任何 xml / 隐藏文件 / 目录条目。
+ *
+ * 条目名强制重排成 `00000001.<ext>`（**8 位补零**），扩展名沿用源文件名里的那一段（大小写也不动）。
+ * EH 的「导入本地压缩包」是按包内条目顺序认页数的：编号连续、无空号、无子目录前缀，
+ * 页数才等于条目数、翻页顺序才对。
+ */
+object ZipImages {
+
+    /** 补零位数：`00000001`，够 9999 万页。 */
+    const val DIGITS = 8
+
+    /** 第 [index] 页（1 起）的条目名：`00000001.jpg`。 */
+    fun entryName(index: Int, sourceName: String): String {
+        val ext = sourceName.substringAfterLast('.', "")
+        return index.toString().padStart(DIGITS, '0') + "." + ext
+    }
+
+    /** 按文件名升序重排，返回源名 → 条目名。 */
+    fun numbered(sourceNames: List<String>): List<ZipImage> =
+        sourceNames.sorted().mapIndexed { index, name -> ZipImage(name, entryName(index + 1, name)) }
+
+    /** 过滤（只图片、跳过隐藏文件/子目录）+ 排序 + 重排，导出流程直接用这个。 */
+    fun select(entries: List<DirEntry>): List<ZipImage> = numbered(CbzImages.select(entries))
 }
 
 /**

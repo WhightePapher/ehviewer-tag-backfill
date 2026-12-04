@@ -23,6 +23,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
@@ -35,6 +37,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -68,6 +71,7 @@ import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -87,10 +91,12 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.FilterSummary
 import com.whightepapher.ehlocal.core.FilterSummaryText
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.TagMatchMode
+import com.whightepapher.ehlocal.core.TagSearch
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.BatchExportState
 import com.whightepapher.ehlocal.data.CoverStore
@@ -161,12 +167,12 @@ fun LibraryScreen(
                 clipboard.setText(AnnotatedString(item.gid.toString()))
                 toast(context, "已复制 gid ${item.gid}")
             },
-            onExport = { item ->
+            onExport = { item, format ->
                 if (viewModel.exportState.value is ExportState.Running) {
                     toast(context, "正在导出，先等一下（返回键可取消）")
                 } else {
-                    toast(context, "开始导出：${item.displayTitle}")
-                    viewModel.export(item)
+                    toast(context, "开始导出 ${format.label}：${item.displayTitle}")
+                    viewModel.export(item, format)
                 }
             },
             onBatchSelect = { item ->
@@ -495,7 +501,8 @@ private class CardActions(
     val onCopyPath: (LibraryItem) -> Unit,
     val onCopyUrl: (LibraryItem) -> Unit,
     val onCopyGid: (LibraryItem) -> Unit,
-    val onExport: (LibraryItem) -> Unit,
+    /** 长按菜单的两个导出入口：CBZ（带 ComicInfo.xml）/ 纯图片 ZIP（给 EH 导入）。 */
+    val onExport: (LibraryItem, ExportFormat) -> Unit,
     /** 长按菜单「多选导出」：以这本为起点进入选择模式。 */
     val onBatchSelect: (LibraryItem) -> Unit,
     val onLongPress: (LibraryItem, IntOffset) -> Unit,
@@ -1089,8 +1096,30 @@ private fun GalleryMenu(item: LibraryItem, onDismiss: () -> Unit, actions: CardA
         offset = DpOffset(8.dp, 8.dp),
     ) {
         DropdownMenuItem(
-            text = { Text("导出压缩包 (CBZ)") },
-            onClick = { onDismiss(); actions.onExport(item) },
+            text = {
+                Column {
+                    Text("导出压缩包 (CBZ)")
+                    Text(
+                        ExportFormat.CBZ.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onClick = { onDismiss(); actions.onExport(item, ExportFormat.CBZ) },
+        )
+        DropdownMenuItem(
+            text = {
+                Column {
+                    Text("导出 ZIP（纯图片）")
+                    Text(
+                        ExportFormat.ZIP.hint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            onClick = { onDismiss(); actions.onExport(item, ExportFormat.ZIP) },
         )
         DropdownMenuItem(
             text = { Text("多选导出") },
@@ -1128,8 +1157,18 @@ private fun TagFilterSheet(
     onDismiss: () -> Unit,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    // 面板内搜索：只过滤这张表里的子标签。状态是局部的，主界面检索框完全不受影响。
+    var query by rememberSaveable(namespace) { mutableStateOf("") }
+    val shown = remember(stats, query) { TagSearch.apply(stats, query) }
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
-        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
+        Column(
+            Modifier
+                .fillMaxWidth()
+                // 键盘弹出时整块内容上移，列表底部的标签不会被输入法挡住。
+                .imePadding()
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp),
+        ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("标签 · $namespace", style = MaterialTheme.typography.titleMedium)
@@ -1148,8 +1187,39 @@ private fun TagFilterSheet(
                 }
             }
             Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                placeholder = { Text("在 $namespace 里搜子标签，例如 yuri") },
+                leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+                trailingIcon = {
+                    if (query.isNotEmpty()) {
+                        IconButton(onClick = { query = "" }) {
+                            Icon(Icons.Filled.Close, contentDescription = "清空搜索")
+                        }
+                    }
+                },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "命中 ${shown.size} 个",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (query.isNotBlank() && shown.size != stats.size) {
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        "（共 ${stats.size} 个）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            Spacer(Modifier.height(4.dp))
             LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                items(stats, key = { it.tag.key }) { stat ->
+                items(shown, key = { it.tag.key }) { stat ->
                     Row(
                         Modifier
                             .fillMaxWidth()
@@ -1167,6 +1237,16 @@ private fun TagFilterSheet(
                             stat.count.toString(),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+                if (shown.isEmpty()) {
+                    item {
+                        Text(
+                            "没有含「${query.trim()}」的标签",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(vertical = 16.dp),
                         )
                     }
                 }

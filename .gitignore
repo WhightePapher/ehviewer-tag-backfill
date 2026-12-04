@@ -13,5 +13,6 @@ android/local.properties
 android/.idea/
 android/*.iml
 android/app/release/
+android/.kotlin/
 *.jks
 *.keystore

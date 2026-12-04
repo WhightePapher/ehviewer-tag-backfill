@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.whightepapher.ehlocal.EhlocalApp
+import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.LibraryFilter
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.LibraryQuery
@@ -73,6 +74,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     private val _exportTree = MutableStateFlow(repository.settings.exportTreeUri)
     val exportTree: StateFlow<String?> = _exportTree.asStateFlow()
+
+    /** 批量导出的默认格式（CBZ / ZIP），设置页可改，立刻生效。 */
+    private val _exportFormat = MutableStateFlow(repository.settings.exportFormat)
+    val exportFormat: StateFlow<ExportFormat> = _exportFormat.asStateFlow()
 
     /** 搜索框输入 150ms 后才参与过滤：敲字不会每一下都重算 1713 条。 */
     @OptIn(FlowPreview::class)
@@ -191,10 +196,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         repository.clearImportState()
     }
 
-    /** 一键导出为 CBZ（不弹选择框：目录来自设置或默认 Download/EHLocal）。 */
-    fun export(item: LibraryItem) {
+    /** 一键导出（不弹选择框：目录来自设置或默认 Download/EHLocal）。[format] 决定 CBZ / 纯图片 ZIP。 */
+    fun export(item: LibraryItem, format: ExportFormat = ExportFormat.DEFAULT) {
         if (repository.exportState.value is ExportState.Running) return
-        viewModelScope.launch { repository.export(item) }
+        viewModelScope.launch { repository.export(item, format) }
     }
 
     fun cancelExport() {
@@ -266,6 +271,12 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     fun clearExportSaf() {
         repository.clearExportSaf()
         _exportTree.value = null
+    }
+
+    /** 设置页切「批量导出默认格式」：CBZ / ZIP，立刻写 SharedPreferences。 */
+    fun setExportFormat(format: ExportFormat) {
+        repository.settings.exportFormat = format
+        _exportFormat.value = repository.settings.exportFormat
     }
 
     fun clearThumbnails(onDone: (Long) -> Unit = {}) {

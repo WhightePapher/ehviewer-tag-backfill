@@ -8,6 +8,7 @@ import com.whightepapher.ehlocal.core.BatchRunner
 import com.whightepapher.ehlocal.core.BatchSpace
 import com.whightepapher.ehlocal.core.CbzCancelledException
 import com.whightepapher.ehlocal.core.ExportException
+import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.GdataBatcher
 import com.whightepapher.ehlocal.core.HttpUrlConnectionTransport
 import com.whightepapher.ehlocal.core.ImportSummary
@@ -272,10 +273,11 @@ class LibraryRepository(private val app: Application) {
     }
 
     /**
-     * 一键导出：把这本书的图片流式打包成 CBZ，写到导出目录（SAF 选过就写那里，否则
+     * 一键导出：把这本书的图片流式打包（CBZ = 图片 + ComicInfo.xml；ZIP = 只有图片，
+     * 条目重排 00000001 起，给 EH 导入用），写到导出目录（SAF 选过就写那里，否则
      * `/sdcard/Download/EHLocal`）。只读源目录，只写目标目录；取消/失败会删掉半成品。
      */
-    suspend fun export(item: LibraryItem) {
+    suspend fun export(item: LibraryItem, format: ExportFormat = ExportFormat.DEFAULT) {
         if (_exportState.value is ExportState.Running) return
         val batch = _batchState.value
         if (batch is BatchExportState.Running || batch is BatchExportState.Checking) return
@@ -285,6 +287,7 @@ class LibraryRepository(private val app: Application) {
             val outcome = withContext(io) {
                 CbzExporter(app, settings).export(
                     item = item,
+                    format = format,
                     onState = { state ->
                         if (state is ExportState.Running) _exportState.value = state
                     },
@@ -360,6 +363,8 @@ class LibraryRepository(private val app: Application) {
     }
 
     private suspend fun runBatch(items: List<LibraryItem>, exporter: CbzExporter) = withContext(io) {
+        // 批量导出沿用设置页的「默认格式」（CBZ / ZIP），开跑时读一次。
+        val format = settings.exportFormat
         val summary = try {
             // 串行 / 单本失败继续 / 取消只停当前这本：调度规则全在 BatchRunner（有单测）
             BatchRunner.run(
@@ -369,6 +374,7 @@ class LibraryRepository(private val app: Application) {
                 exportOne = { item, onProgress ->
                     exporter.export(
                         item = item,
+                        format = format,
                         onState = { state ->
                             if (state is ExportState.Running) {
                                 onProgress(

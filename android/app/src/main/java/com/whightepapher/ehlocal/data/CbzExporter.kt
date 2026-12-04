@@ -14,9 +14,11 @@ import com.whightepapher.ehlocal.core.CbzWriter
 import com.whightepapher.ehlocal.core.ComicInfo
 import com.whightepapher.ehlocal.core.DirEntry
 import com.whightepapher.ehlocal.core.ExportException
+import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.ExportPaths
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.LocalCbzTarget
+import com.whightepapher.ehlocal.core.ZipImages
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -97,7 +99,7 @@ data class ExportOutcome(
 )
 
 /**
- * 把一本本地漫画打包成 CBZ。
+ * 把一本本地漫画打包成压缩包（CBZ = 图片 + ComicInfo.xml；ZIP = 只有图片）。
  *
  * 读：`<下载根目录>/<dirname>/` 下的图片（SAF 授权时走 DocumentFile），**只读**。
  * 写：默认 `/sdcard/Download/EHLocal/`；设置里选过 SAF 目录就写那里。**只写目标目录**。
@@ -112,6 +114,7 @@ class CbzExporter(
 
     fun export(
         item: LibraryItem,
+        format: ExportFormat = ExportFormat.DEFAULT,
         onState: (ExportState) -> Unit,
         isCancelled: () -> Boolean,
     ): ExportOutcome {
@@ -124,18 +127,24 @@ class CbzExporter(
                     "这个目录里没有图片（只认 jpg/jpeg/png/webp/gif/bmp）：${source.displayPath}",
                 )
             }
+            // 纯图片 ZIP：包内条目强制重排成 00000001.<ext>，不写 ComicInfo.xml。
+            val zipEntries = if (format == ExportFormat.ZIP) ZipImages.numbered(names) else null
             val target = resolveTarget()
             val existing = target.existingNames()
-            val fileName = CbzNames.planName(item.gid, title, existing)
+            val fileName = CbzNames.planName(item.gid, title, existing, format.extension)
             val overwritten = fileName in existing
 
-            val comicInfo = ComicInfo.build(
-                title = title,
-                titleJpn = item.titleJpn,
-                category = item.category,
-                tags = item.tags,
-                pageCount = names.size,
-            )
+            val comicInfo = if (format == ExportFormat.CBZ) {
+                ComicInfo.build(
+                    title = title,
+                    titleJpn = item.titleJpn,
+                    category = item.category,
+                    tags = item.tags,
+                    pageCount = names.size,
+                )
+            } else {
+                null
+            }
 
             // 第一遍：只算 size / CRC（不缓存内容），否则 STORED 条目没法写。
             val pages = ArrayList<CbzPage>(names.size)
@@ -143,8 +152,9 @@ class CbzExporter(
                 if (isCancelled()) throw CbzCancelledException()
                 onState(ExportState.Running(title, ExportState.Phase.Prepare, index, names.size))
                 val handle = source.handle(name)
+                val entryName = zipEntries?.get(index)?.entryName ?: handle.name
                 val crc = CbzWriter.crc32Of(handle::open, isCancelled)
-                pages += CbzPage(handle.name, crc.size, crc.crc32, handle::open)
+                pages += CbzPage(entryName, crc.size, crc.crc32, handle::open)
             }
 
             // 第二遍：流式写。写失败/取消都删掉半成品。

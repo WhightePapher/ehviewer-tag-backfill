@@ -96,6 +96,24 @@ data class LibraryItem(
 
 data class TagStat(val tag: TagRef, val count: Int)
 
+/**
+ * 标签面板（`female` / `parody` …）顶部的搜索框：**子串匹配、忽略大小写**。
+ *
+ * 空查询返回全部（清空输入 = 恢复全部）。只过滤面板里的子标签，
+ * 不碰主界面的检索框 —— 主界面走的是 [LibraryQuery] 那套语义。
+ */
+object TagSearch {
+
+    fun matches(name: String, query: String): Boolean {
+        val text = query.trim()
+        if (text.isEmpty()) return true
+        return name.contains(text, ignoreCase = true)
+    }
+
+    fun apply(stats: List<TagStat>, query: String): List<TagStat> =
+        if (query.isBlank()) stats else stats.filter { matches(it.tag.name, query) }
+}
+
 private fun firstNonBlank(vararg values: String?): String? =
     values.firstOrNull { !it.isNullOrBlank() }
 

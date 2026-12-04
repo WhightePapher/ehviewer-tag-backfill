@@ -1,6 +1,7 @@
 package com.whightepapher.ehlocal.data
 
 import android.content.Context
+import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.TagMatchMode
 
 /** 轻量设置：下载根目录 / 可选 HTTP 代理 / SAF 目录授权 / 限流冷却期 / 标签匹配模式。 */
@@ -63,6 +64,14 @@ class AppSettings(context: Context) {
         set(value) = prefs.edit().putString(KEY_TAG_MATCH, value.name.lowercase()).apply()
 
     /**
+     * 批量导出的默认格式：CBZ / ZIP（纯图片）二选一，默认 CBZ。
+     * 单本长按菜单里两项并列，不受这个设置影响。
+     */
+    var exportFormat: ExportFormat
+        get() = ExportFormat.parse(prefs.getString(KEY_EXPORT_FORMAT, null))
+        set(value) = prefs.edit().putString(KEY_EXPORT_FORMAT, value.name.lowercase()).apply()
+
+    /**
      * 筛选面板是否展开。默认折叠：搜索框下面只留一条扁筛选栏，把屏幕让给封面网格。
      * 用户手动展开/收起后记住，下次启动保持（验收项 3）。
      */
@@ -83,6 +92,7 @@ class AppSettings(context: Context) {
         private const val KEY_COOLDOWN = "cooldown_until"
         private const val KEY_TAG_MATCH = "tagMatchMode"
         private const val KEY_FILTER_PANEL = "filterPanelExpanded"
+        private const val KEY_EXPORT_FORMAT = "exportFormat"
 
         const val DEFAULT_ROOT = "/sdcard/EHViewer/download"
 
