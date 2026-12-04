@@ -62,6 +62,14 @@ class AppSettings(context: Context) {
         get() = TagMatchMode.parse(prefs.getString(KEY_TAG_MATCH, null))
         set(value) = prefs.edit().putString(KEY_TAG_MATCH, value.name.lowercase()).apply()
 
+    /**
+     * 筛选面板是否展开。默认折叠：搜索框下面只留一条扁筛选栏，把屏幕让给封面网格。
+     * 用户手动展开/收起后记住，下次启动保持（验收项 3）。
+     */
+    var filterPanelExpanded: Boolean
+        get() = prefs.getBoolean(KEY_FILTER_PANEL, false)
+        set(value) = prefs.edit().putBoolean(KEY_FILTER_PANEL, value).apply()
+
     /** 有 SAF 目录授权时优先走 SAF（用户拒绝了「所有文件访问」时的回退路径）。 */
     val useSaf: Boolean get() = !treeUri.isNullOrBlank()
 
@@ -74,6 +82,7 @@ class AppSettings(context: Context) {
         private const val KEY_EXPORT_TREE = "export_tree_uri"
         private const val KEY_COOLDOWN = "cooldown_until"
         private const val KEY_TAG_MATCH = "tagMatchMode"
+        private const val KEY_FILTER_PANEL = "filterPanelExpanded"
 
         const val DEFAULT_ROOT = "/sdcard/EHViewer/download"
 

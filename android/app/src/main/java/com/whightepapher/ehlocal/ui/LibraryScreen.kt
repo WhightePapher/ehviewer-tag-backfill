@@ -2,6 +2,11 @@ package com.whightepapher.ehlocal.ui
 
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -10,6 +15,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -49,6 +55,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -79,6 +87,8 @@ import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.whightepapher.ehlocal.core.FilterSummary
+import com.whightepapher.ehlocal.core.FilterSummaryText
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.TagMatchMode
 import com.whightepapher.ehlocal.core.TagStat
@@ -117,6 +127,10 @@ fun LibraryScreen(
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var sheetNamespace by remember { mutableStateOf<String?>(null) }
+
+    // 筛选面板展开状态（默认折叠，存 SharedPreferences：杀进程重开也保持）。
+    val panelExpanded by viewModel.filterPanelExpanded.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
 
     // 网格状态提到这里：列表短暂变空（比如搜索中）再回来时滚动位置不会丢。
     val gridState = rememberLazyGridState()
@@ -176,6 +190,12 @@ fun LibraryScreen(
         }
     }
 
+    // 「增量扫描完成：共 N 个目录…」不再常驻占一行，改成一次性 snackbar。
+    LaunchedEffect(scanState) {
+        val state = scanState
+        if (state is ScanState.Done) snackbarHostState.showSnackbar(scanDoneMessage(state))
+    }
+
     // 导出中按返回键 = 取消：停下并删掉写了一半的文件（不退出 App）。
     // 多选模式下返回键 = 退出选择模式（批量导出进行中则先取消当前这本）。
     val batchRunning = batchState is BatchExportState.Running || batchState is BatchExportState.Checking
@@ -203,6 +223,7 @@ fun LibraryScreen(
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
+            snackbarHost = { SnackbarHost(snackbarHostState) },
             topBar = {
                 TopAppBar(
                     title = {
@@ -263,15 +284,45 @@ fun LibraryScreen(
 
                 SearchField(viewModel)
 
-                StatusBar(
-                    stats = stats,
-                    scanState = scanState,
+                // 折叠态：搜索框下面只留这一条扁栏（52dp，≤64dp），其余控件收进面板。
+                FilterBar(
+                    summary = FilterSummaryText.of(selectedCategories, selectedTags, matchMode),
+                    hits = items.size,
+                    total = stats.total,
+                    expanded = panelExpanded,
                     fetchState = fetchState,
-                    cooldownUntil = cooldownUntil,
-                    onUpdateTags = { viewModel.updateTags(includeFailed = false) },
-                    onRetryFailed = { viewModel.updateTags(includeFailed = true) },
-                    onCancel = viewModel::cancelFetch,
+                    onToggle = viewModel::toggleFilterPanel,
                 )
+
+                // 展开态：从这条栏下方展开，带展开/收起动画（不是瞬变）。
+                AnimatedVisibility(
+                    visible = panelExpanded,
+                    enter = expandVertically(expandFrom = Alignment.Top) + fadeIn(),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Top) + fadeOut(),
+                ) {
+                    FilterPanel(
+                        stats = stats,
+                        scanState = scanState,
+                        fetchState = fetchState,
+                        cooldownUntil = cooldownUntil,
+                        categoryCounts = categoryCounts,
+                        selectedCategories = selectedCategories,
+                        matchMode = matchMode,
+                        namespaces = namespaces,
+                        tagStats = tagStats,
+                        selectedTags = selectedTags,
+                        onUpdateTags = { viewModel.updateTags(includeFailed = false) },
+                        onRetryFailed = { viewModel.updateTags(includeFailed = true) },
+                        onCancelFetch = viewModel::cancelFetch,
+                        onClearCategories = viewModel::clearCategories,
+                        onToggleCategory = viewModel::toggleCategory,
+                        onMatchMode = viewModel::setMatchMode,
+                        onOpenNamespace = { sheetNamespace = it },
+                        onToggleTag = viewModel::toggleTag,
+                        onClearTags = viewModel::clearTags,
+                        onCollapse = viewModel::toggleFilterPanel,
+                    )
+                }
 
                 ExportStatusBar(
                     state = exportState,
@@ -283,76 +334,6 @@ fun LibraryScreen(
                     state = batchState,
                     onCancel = viewModel::cancelBatch,
                 )
-
-                // 类型栏 + 右侧「全部匹配 / 任一匹配」开关：类型栏还能横向滚，开关固定在最右。
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    LazyRow(
-                        modifier = Modifier.weight(1f),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        item {
-                            AssistChip(
-                                onClick = viewModel::clearCategories,
-                                label = { Text("全部类型") },
-                                enabled = true,
-                            )
-                        }
-                        items(categoryCounts, key = { it.first }) { entry ->
-                            FilterChip(
-                                selected = selectedCategories.isNotEmpty() && entry.first in selectedCategories,
-                                onClick = { viewModel.toggleCategory(entry.first) },
-                                label = { Text("${entry.first} ${entry.second}") },
-                            )
-                        }
-                    }
-                    MatchModeSwitch(mode = matchMode, onChange = viewModel::setMatchMode)
-                    Spacer(Modifier.width(12.dp))
-                }
-                Text(
-                    if (matchMode == TagMatchMode.ALL) {
-                        "全部匹配 = 同时带这些标签的才显示（关键词也要全部命中）"
-                    } else {
-                        "任一匹配 = 带其中任意一个标签就显示，关键词任一命中；标签与关键词之间仍取交集"
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.End,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
-                )
-
-                if (selectedTags.isNotEmpty()) {
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        items(selectedTags.toList(), key = { it }) { key ->
-                            InputChip(
-                                selected = true,
-                                onClick = { viewModel.toggleTag(key) },
-                                label = { Text(key, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                            )
-                        }
-                    }
-                }
-
-                LazyRow(
-                    modifier = Modifier.fillMaxWidth().padding(top = 2.dp),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    items(namespaces, key = { it }) { namespace ->
-                        val count = tagStats[namespace]?.size ?: 0
-                        AssistChip(
-                            onClick = { sheetNamespace = namespace },
-                            label = { Text("$namespace ($count)") },
-                        )
-                    }
-                }
 
                 Box(Modifier.weight(1f)) {
                     if (items.isEmpty()) {
@@ -587,19 +568,111 @@ private fun PermissionCard(onRequestPermission: () -> Unit, onPickSaf: () -> Uni
     }
 }
 
+/**
+ * 折叠态的扁筛选栏（52dp，硬要求 ≤64dp）：`筛选 · 3` + 生效筛选摘要 + 命中数。
+ * 面板收起时这一行就是唯一能看出「筛了什么」的地方，所以摘要必须写清类型 / 标签数 / 匹配模式。
+ */
 @Composable
-private fun StatusBar(
+private fun FilterBar(
+    summary: FilterSummary,
+    hits: Int,
+    total: Int,
+    expanded: Boolean,
+    fetchState: FetchState,
+    onToggle: () -> Unit,
+) {
+    val running = fetchState as? FetchState.Running
+    Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.30f))) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .clickable(onClick = onToggle)
+                .padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            TextButton(
+                onClick = onToggle,
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+            ) {
+                Text(
+                    buildString {
+                        append("筛选")
+                        if (!summary.isEmpty) append(" · ").append(summary.activeCount)
+                        append(if (expanded) " ▴" else " ▾")
+                    },
+                    style = MaterialTheme.typography.labelLarge,
+                    maxLines = 1,
+                )
+            }
+            Spacer(Modifier.width(4.dp))
+            Text(
+                summary.text,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (summary.isEmpty) {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                "命中 $hits / $total",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+            )
+        }
+        // 更新标签在跑时给一条 2dp 细进度：面板收着也知道还在动。
+        if (running != null) {
+            val percent = if (running.total > 0) running.done.toFloat() / running.total else 0f
+            LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth().height(2.dp))
+        }
+    }
+}
+
+/**
+ * 展开态的筛选面板：更新标签（进度 / 熔断 / 冷却）、类型、匹配模式、命名空间、
+ * 已选标签（每个 chip 带 × + 清空）、底部「收起」。
+ */
+@Composable
+private fun FilterPanel(
     stats: LibraryStats,
     scanState: ScanState,
     fetchState: FetchState,
     cooldownUntil: Long,
+    categoryCounts: List<Pair<String, Int>>,
+    selectedCategories: Set<String>,
+    matchMode: TagMatchMode,
+    namespaces: List<String>,
+    tagStats: Map<String, List<TagStat>>,
+    selectedTags: Set<String>,
     onUpdateTags: () -> Unit,
     onRetryFailed: () -> Unit,
-    onCancel: () -> Unit,
+    onCancelFetch: () -> Unit,
+    onClearCategories: () -> Unit,
+    onToggleCategory: (String) -> Unit,
+    onMatchMode: (TagMatchMode) -> Unit,
+    onOpenNamespace: (String) -> Unit,
+    onToggleTag: (String) -> Unit,
+    onClearTags: () -> Unit,
+    onCollapse: () -> Unit,
 ) {
     val coolingMinutes = remainingMinutes(cooldownUntil)
-    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f))
+            .padding(bottom = 2.dp),
+    ) {
+        // 更新标签 + 本次进度 / 取消
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
             Text(
                 "标签 ${stats.withTags}/${stats.total}",
                 style = MaterialTheme.typography.labelMedium,
@@ -611,11 +684,8 @@ private fun StatusBar(
             Spacer(Modifier.weight(1f))
             when (val running = fetchState) {
                 is FetchState.Running -> {
-                    Text(
-                        "本次 ${running.done}/${running.total}",
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                    TextButton(onClick = onCancel) { Text("取消") }
+                    Text("本次 ${running.done}/${running.total}", style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = onCancelFetch) { Text("取消") }
                 }
 
                 else -> Button(onClick = onUpdateTags, enabled = stats.total > 0) { Text("更新标签") }
@@ -645,25 +715,14 @@ private fun StatusBar(
                 )
             }
 
-            is ScanState.Done -> Text(
-                buildString {
-                    append(if (state.incremental) "增量扫描完成：" else "全量扫描完成：")
-                    append("共 ${state.totalDirs} 个目录，处理 ${state.scanned} 个")
-                    if (state.unchanged > 0) append("，未变化 ${state.unchanged} 个")
-                    if (state.skipped > 0) append("，跳过 ${state.skipped} 个")
-                    append("，耗时 ${state.elapsedMs / 1000} 秒")
-                },
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
+            // 扫描完成那行常驻文字改成一次性 snackbar（见 LibraryScreen 顶层的 LaunchedEffect）。
             is ScanState.Failed -> Text(
                 "扫描失败：${state.message}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error,
             )
 
-            ScanState.Idle -> Unit
+            else -> Unit
         }
 
         when (val state = fetchState) {
@@ -739,7 +798,123 @@ private fun StatusBar(
                 )
             }
         }
+
+        // 类型筛选（全部类型 = 清空）
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            item {
+                AssistChip(
+                    onClick = onClearCategories,
+                    label = { Text("全部类型") },
+                    enabled = true,
+                )
+            }
+            items(categoryCounts, key = { it.first }) { entry ->
+                FilterChip(
+                    selected = selectedCategories.isNotEmpty() && entry.first in selectedCategories,
+                    onClick = { onToggleCategory(entry.first) },
+                    label = { Text("${entry.first} ${entry.second}") },
+                )
+            }
+        }
+
+        // 匹配模式 + 说明文字
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "标签匹配",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.weight(1f))
+            MatchModeSwitch(mode = matchMode, onChange = onMatchMode)
+        }
+        Text(
+            if (matchMode == TagMatchMode.ALL) {
+                "全部匹配 = 同时带这些标签的才显示（关键词也要全部命中）"
+            } else {
+                "任一匹配 = 带其中任意一个标签就显示，关键词任一命中；标签与关键词之间仍取交集"
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.End,
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+        )
+
+        // 命名空间条：点开是标签面板
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            items(namespaces, key = { it }) { namespace ->
+                val count = tagStats[namespace]?.size ?: 0
+                AssistChip(
+                    onClick = { onOpenNamespace(namespace) },
+                    label = { Text("$namespace ($count)") },
+                )
+            }
+        }
+
+        // 已选标签：每个 chip 带 × 单独移除，旁边「清空」
+        if (selectedTags.isNotEmpty()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 12.dp, end = 4.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                LazyRow(
+                    modifier = Modifier.weight(1f),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    items(selectedTags.toList(), key = { it }) { key ->
+                        InputChip(
+                            selected = true,
+                            onClick = { onToggleTag(key) },
+                            label = { Text(key, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            trailingIcon = {
+                                Text(
+                                    "×",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    modifier = Modifier
+                                        .clickable { onToggleTag(key) }
+                                        .padding(horizontal = 2.dp),
+                                )
+                            },
+                        )
+                    }
+                }
+                TextButton(onClick = onClearTags) { Text("清空") }
+            }
+        } else {
+            Text(
+                "还没选标签：点上面的命名空间挑",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp),
+            )
+        }
+
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            horizontalArrangement = Arrangement.End,
+        ) {
+            TextButton(onClick = onCollapse) { Text("收起 ▴") }
+        }
     }
+}
+
+/** 扫描完成的一次性提示（snackbar），不再常驻占一行。 */
+private fun scanDoneMessage(state: ScanState.Done): String = buildString {
+    append(if (state.incremental) "增量扫描完成：" else "全量扫描完成：")
+    append("共 ${state.totalDirs} 个目录，处理 ${state.scanned} 个")
+    if (state.unchanged > 0) append("，未变化 ${state.unchanged} 个")
+    if (state.skipped > 0) append("，跳过 ${state.skipped} 个")
+    append("，耗时 ${state.elapsedMs / 1000} 秒")
 }
 
 private fun remainingMinutes(until: Long, now: Long = System.currentTimeMillis()): Int {

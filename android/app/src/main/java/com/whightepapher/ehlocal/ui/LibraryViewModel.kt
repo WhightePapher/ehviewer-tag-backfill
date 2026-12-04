@@ -55,6 +55,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _matchMode = MutableStateFlow(repository.settings.tagMatchMode)
     val matchMode: StateFlow<TagMatchMode> = _matchMode.asStateFlow()
 
+    /** 筛选面板展开状态：默认折叠，改了立刻写 SharedPreferences。 */
+    private val _filterPanelExpanded = MutableStateFlow(repository.settings.filterPanelExpanded)
+    val filterPanelExpanded: StateFlow<Boolean> = _filterPanelExpanded.asStateFlow()
+
     private val _rootPath = MutableStateFlow(repository.settings.rootPath)
     val rootPath: StateFlow<String> = _rootPath.asStateFlow()
 
@@ -157,6 +161,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (_matchMode.value == mode) return
         _matchMode.value = mode
         repository.settings.tagMatchMode = mode
+    }
+
+    /** 展开 / 收起筛选面板（折叠时只留一条扁筛选栏，把屏幕让给封面网格）。 */
+    fun toggleFilterPanel() {
+        val next = !_filterPanelExpanded.value
+        _filterPanelExpanded.value = next
+        repository.settings.filterPanelExpanded = next
     }
 
     fun scan(incremental: Boolean) {
