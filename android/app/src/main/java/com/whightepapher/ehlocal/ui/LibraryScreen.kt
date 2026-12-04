@@ -73,12 +73,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.core.LibraryItem
+import com.whightepapher.ehlocal.core.TagMatchMode
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.BatchExportState
 import com.whightepapher.ehlocal.data.CoverStore
@@ -103,6 +105,8 @@ fun LibraryScreen(
     val stats by viewModel.stats.collectAsStateWithLifecycle()
     val selectedCategories by viewModel.categories.collectAsStateWithLifecycle()
     val selectedTags by viewModel.tags.collectAsStateWithLifecycle()
+    val matchMode by viewModel.matchMode.collectAsStateWithLifecycle()
+    val filterActive by viewModel.filterActive.collectAsStateWithLifecycle()
     val tagStats by viewModel.tagStats.collectAsStateWithLifecycle()
     val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
     val scanState by viewModel.scanState.collectAsStateWithLifecycle()
@@ -208,7 +212,11 @@ fun LibraryScreen(
                             Column {
                                 Text("EHLocal", fontWeight = FontWeight.SemiBold)
                                 Text(
-                                    "${stats.total} 本 · 已有标签 ${stats.withTags}/${stats.total}",
+                                    if (filterActive) {
+                                        "命中 ${items.size} / 共 ${stats.total} 本"
+                                    } else {
+                                        "${stats.total} 本 · 已有标签 ${stats.withTags}/${stats.total}"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
@@ -276,26 +284,45 @@ fun LibraryScreen(
                     onCancel = viewModel::cancelBatch,
                 )
 
-                LazyRow(
+                // 类型栏 + 右侧「全部匹配 / 任一匹配」开关：类型栏还能横向滚，开关固定在最右。
+                Row(
                     modifier = Modifier.fillMaxWidth(),
-                    contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    item {
-                        AssistChip(
-                            onClick = viewModel::clearCategories,
-                            label = { Text("全部类型") },
-                            enabled = true,
-                        )
+                    LazyRow(
+                        modifier = Modifier.weight(1f),
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        item {
+                            AssistChip(
+                                onClick = viewModel::clearCategories,
+                                label = { Text("全部类型") },
+                                enabled = true,
+                            )
+                        }
+                        items(categoryCounts, key = { it.first }) { entry ->
+                            FilterChip(
+                                selected = selectedCategories.isNotEmpty() && entry.first in selectedCategories,
+                                onClick = { viewModel.toggleCategory(entry.first) },
+                                label = { Text("${entry.first} ${entry.second}") },
+                            )
+                        }
                     }
-                    items(categoryCounts, key = { it.first }) { entry ->
-                        FilterChip(
-                            selected = selectedCategories.isNotEmpty() && entry.first in selectedCategories,
-                            onClick = { viewModel.toggleCategory(entry.first) },
-                            label = { Text("${entry.first} ${entry.second}") },
-                        )
-                    }
+                    MatchModeSwitch(mode = matchMode, onChange = viewModel::setMatchMode)
+                    Spacer(Modifier.width(12.dp))
                 }
+                Text(
+                    if (matchMode == TagMatchMode.ALL) {
+                        "全部匹配 = 同时带这些标签的才显示（关键词也要全部命中）"
+                    } else {
+                        "任一匹配 = 带其中任意一个标签就显示，关键词任一命中；标签与关键词之间仍取交集"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.End,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+                )
 
                 if (selectedTags.isNotEmpty()) {
                     LazyRow(
@@ -419,6 +446,7 @@ fun LibraryScreen(
             namespace = namespace,
             stats = tagStats[namespace].orEmpty(),
             selected = selectedTags,
+            mode = matchMode,
             onToggle = viewModel::toggleTag,
             onClear = viewModel::clearTags,
             onDismiss = { sheetNamespace = null },
@@ -440,6 +468,42 @@ private fun SearchField(viewModel: LibraryViewModel) {
         singleLine = true,
         placeholder = { Text("搜标题 / 标签，空格分隔多个词") },
         leadingIcon = { Icon(Icons.Filled.Search, contentDescription = null) },
+    )
+}
+
+/**
+ * 筛选栏右侧的两段式开关：全部匹配（交集，默认）/ 任一匹配（并集）。
+ * 故意不用 Switch：两个词都要看得见、状态一眼能读出来，点哪边就切哪边。
+ */
+@Composable
+private fun MatchModeSwitch(mode: TagMatchMode, onChange: (TagMatchMode) -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        ModeTab("全部匹配", selected = mode == TagMatchMode.ALL) { onChange(TagMatchMode.ALL) }
+        ModeTab("任一匹配", selected = mode == TagMatchMode.ANY) { onChange(TagMatchMode.ANY) }
+    }
+}
+
+@Composable
+private fun ModeTab(label: String, selected: Boolean, onClick: () -> Unit) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelSmall,
+        color = if (selected) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        modifier = Modifier
+            .clip(RoundedCornerShape(6.dp))
+            .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 4.dp),
     )
 }
 
@@ -883,6 +947,7 @@ private fun TagFilterSheet(
     namespace: String,
     stats: List<TagStat>,
     selected: Set<String>,
+    mode: TagMatchMode,
     onToggle: (String) -> Unit,
     onClear: () -> Unit,
     onDismiss: () -> Unit,
@@ -894,7 +959,11 @@ private fun TagFilterSheet(
                 Column(Modifier.weight(1f)) {
                     Text("标签 · $namespace", style = MaterialTheme.typography.titleMedium)
                     Text(
-                        "同命名空间内 OR，跨命名空间 AND",
+                        if (mode == TagMatchMode.ALL) {
+                            "全部匹配：选中的标签都要有（跨命名空间也是）"
+                        } else {
+                            "任一匹配：有其中任意一个标签就显示"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

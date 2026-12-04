@@ -1,8 +1,9 @@
 package com.whightepapher.ehlocal.data
 
 import android.content.Context
+import com.whightepapher.ehlocal.core.TagMatchMode
 
-/** 轻量设置：下载根目录 / 可选 HTTP 代理 / SAF 目录授权 / 限流冷却期。 */
+/** 轻量设置：下载根目录 / 可选 HTTP 代理 / SAF 目录授权 / 限流冷却期 / 标签匹配模式。 */
 class AppSettings(context: Context) {
 
     private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -53,6 +54,14 @@ class AppSettings(context: Context) {
         prefs.edit().remove(KEY_COOLDOWN).apply()
     }
 
+    /**
+     * 标签匹配模式：默认「全部匹配」（交集），可切「任一匹配」（并集）。
+     * 存字符串而不是序号，以后加模式不会读错旧值。
+     */
+    var tagMatchMode: TagMatchMode
+        get() = TagMatchMode.parse(prefs.getString(KEY_TAG_MATCH, null))
+        set(value) = prefs.edit().putString(KEY_TAG_MATCH, value.name.lowercase()).apply()
+
     /** 有 SAF 目录授权时优先走 SAF（用户拒绝了「所有文件访问」时的回退路径）。 */
     val useSaf: Boolean get() = !treeUri.isNullOrBlank()
 
@@ -64,6 +73,7 @@ class AppSettings(context: Context) {
         private const val KEY_EXPORT_DIR = "export_dir"
         private const val KEY_EXPORT_TREE = "export_tree_uri"
         private const val KEY_COOLDOWN = "cooldown_until"
+        private const val KEY_TAG_MATCH = "tagMatchMode"
 
         const val DEFAULT_ROOT = "/sdcard/EHViewer/download"
 

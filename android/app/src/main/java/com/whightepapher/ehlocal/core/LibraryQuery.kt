@@ -39,21 +39,48 @@ data class LibraryItem(
 
     val webUrl: String? = firstNonBlank(token)?.let { "https://e-hentai.org/g/$gid/$it/" }
 
-    /** 检索用小写串，构造时拼一次（DB 读取在 IO 线程，过滤在 Dispatchers.Default）。 */
+    /**
+     * 检索用小写串，构造时拼一次（DB 读取在 IO 线程，过滤在 Dispatchers.Default）。
+     * 只放标题和**标签名**：`female:...` 这种带命名空间的词走精确匹配，不靠这张串。
+     */
     private val searchBlob: String = buildString {
         append(title.orEmpty().lowercase()).append('\n')
         append(titleJpn.orEmpty().lowercase()).append('\n')
-        for (tag in tags) {
-            append(tag.key.lowercase()).append('\n')
-            append(tag.name.lowercase()).append('\n')
-        }
+        for (tag in tags) append(tag.name.lowercase()).append('\n')
     }
 
-    fun matchesKeywords(keywords: List<String>): Boolean =
-        keywords.all { searchBlob.contains(it) }
+    fun matchesKeywords(keywords: List<String>): Boolean = keywords.all { matchesKeyword(it) }
 
-    fun hasTagIn(namespace: String, names: Collection<String>): Boolean =
-        tags.any { it.namespace == namespace && it.name in names }
+    /**
+     * 单个关键词：
+     *  - 带冒号（`female:big breasts`）→ 按 `namespace:name` 精确匹配标签；
+     *  - 不带冒号（`big breasts`）→ 标签名子串，或者标题 / 日文标题子串。
+     *
+     * 词怎么切由 [QueryLexicon] 决定：库里出现过的完整标签名不会被空格拆开。
+     */
+    fun matchesKeyword(keyword: String): Boolean {
+        val token = keyword.trim().lowercase()
+        if (token.isEmpty()) return true
+        val colon = token.indexOf(':')
+        if (colon > 0) {
+            val namespace = token.substring(0, colon).trim()
+            val name = token.substring(colon + 1).trim()
+            if (name.isEmpty()) return false
+            return tags.any { it.namespace.equals(namespace, true) && it.name.equals(name, true) }
+        }
+        return searchBlob.contains(token)
+    }
+
+    /** 选中的标签键（`ns:name`）是否在这一本里；命名空间为空时只比标签名。 */
+    fun hasTagKey(key: String): Boolean {
+        val colon = key.indexOf(':')
+        val namespace = if (colon > 0) key.substring(0, colon).trim() else ""
+        val name = (if (colon > 0) key.substring(colon + 1) else key).trim()
+        if (name.isEmpty()) return false
+        return tags.any {
+            it.name.equals(name, true) && (namespace.isEmpty() || it.namespace.equals(namespace, true))
+        }
+    }
 
     fun hasTag(key: String): Boolean = tags.any { it.key == key }
 
@@ -73,38 +100,139 @@ private fun firstNonBlank(vararg values: String?): String? =
     values.firstOrNull { !it.isNullOrBlank() }
 
 /**
+ * 标签匹配模式（筛选栏右侧的两段式开关，存 SharedPreferences `tagMatchMode`）。
+ */
+enum class TagMatchMode {
+    /** 全部匹配：选中的每一个标签都要有；关键词里的每一个词都要命中。 */
+    ALL,
+
+    /** 任一匹配：任意一个标签命中即可；关键词任意一个命中即可。 */
+    ANY;
+
+    companion object {
+        fun parse(raw: String?): TagMatchMode =
+            if (raw.equals("any", true) || raw.equals("ANY", true)) ANY else ALL
+    }
+}
+
+/**
+ * 关键词切分：用当前库里出现过的标签名 / 标签键做**最长匹配**，
+ * 含空格的标签（`big breasts`、`parody:touhou project`）不会被空格拆成两个词。
+ *
+ * 库里有 `female:big breasts` / `parody:touhou project` 时：
+ *  - `big breasts`                               → ["big breasts"]
+ *  - `female:big breasts touhou`                 → ["female:big breasts", "touhou"]
+ *  - `female:big breasts parody:touhou project`  → 两个完整标签
+ * 库里没有的词仍按空格切，保持原来「一个词 = 一个关键词」的搜索体验。
+ */
+class QueryLexicon private constructor(
+    private val phrases: Set<String>,
+    private val maxSpan: Int,
+) {
+    /** 词表为空（空库）时退化为按空格切。 */
+    val isEmpty: Boolean get() = phrases.isEmpty()
+
+    fun tokenize(query: String): List<String> {
+        val text = query.trim().lowercase()
+        if (text.isEmpty()) return emptyList()
+        val words = text.split(WHITESPACE).filter { it.isNotEmpty() }
+        if (words.size <= 1 || phrases.isEmpty()) return words
+        val tokens = ArrayList<String>(words.size)
+        var i = 0
+        while (i < words.size) {
+            var matched = 0
+            var span = minOf(maxSpan, words.size - i)
+            while (span >= 2) {
+                if (phrases.contains(words.subList(i, i + span).joinToString(" "))) {
+                    matched = span
+                    break
+                }
+                span--
+            }
+            if (matched == 0) {
+                tokens += words[i]
+                i++
+            } else {
+                tokens += words.subList(i, i + matched).joinToString(" ")
+                i += matched
+            }
+        }
+        return tokens
+    }
+
+    companion object {
+        private val WHITESPACE = Regex("\\s+")
+
+        /** 最长可能命中的词数上限：标签名最多也就几个词，别为长输入做 O(n²) 枚举。 */
+        private const val MAX_SPAN = 8
+
+        val EMPTY = QueryLexicon(emptySet(), 1)
+
+        fun of(items: List<LibraryItem>): QueryLexicon {
+            if (items.isEmpty()) return EMPTY
+            val phrases = HashSet<String>()
+            var span = 1
+            for (item in items) {
+                for (tag in item.tags) {
+                    val name = tag.name.lowercase()
+                    if (name.isNotEmpty()) {
+                        phrases += name
+                        span = maxOf(span, wordsIn(name))
+                    }
+                    val key = tag.key.lowercase()
+                    if (key.isNotEmpty() && key != name) {
+                        phrases += key
+                        span = maxOf(span, wordsIn(key))
+                    }
+                }
+            }
+            return if (phrases.isEmpty()) EMPTY else QueryLexicon(phrases, minOf(span, MAX_SPAN))
+        }
+
+        private fun wordsIn(text: String): Int = text.split(WHITESPACE).count { it.isNotEmpty() }
+    }
+}
+
+/**
  * 检索条件：
- *  - [query] 空格分隔的关键词，全部命中（AND），范围 = 标题 / 日文标题 / 所有标签
+ *  - [query] 关键词；按 [matchMode] 全部/任一命中，范围 = 标题 / 日文标题 / 标签名。
+ *    切词用当前库的标签名做最长匹配（见 [QueryLexicon]），`big breasts` 不会被拆开。
  *  - [categories] 类型多选；空集合 = 不限制（界面上的“默认全选”）
- *  - [tags] 标签筛选：同一命名空间内 OR，跨命名空间 AND
+ *  - [tags] 标签筛选（`ns:name`）；[matchMode] = ALL 时每个都要有，ANY 时有任一即可
+ *  - 「标签块」和「关键词块」**之间**始终是 AND：两块各按各自模式组合后再取交集
  */
 data class LibraryFilter(
     val query: String = "",
     val categories: Set<String> = emptySet(),
     val tags: Set<String> = emptySet(),
-) {
-    val keywords: List<String>
-        get() = query.trim().lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
-
-    private val tagsByNamespace: Map<String, Set<String>> by lazy {
-        tags.groupBy({ it.substringBefore(':', "") }, { it.substringAfter(':', it) })
-            .mapValues { it.value.toSet() }
-    }
-
-    fun matches(item: LibraryItem): Boolean {
-        if (categories.isNotEmpty() && item.category !in categories) return false
-        if (keywords.isNotEmpty() && !item.matchesKeywords(keywords)) return false
-        for ((namespace, names) in tagsByNamespace) {
-            if (!item.hasTagIn(namespace, names)) return false
-        }
-        return true
-    }
-}
+    val matchMode: TagMatchMode = TagMatchMode.ALL,
+)
 
 object LibraryQuery {
 
-    fun apply(items: List<LibraryItem>, filter: LibraryFilter): List<LibraryItem> =
-        items.filter(filter::matches)
+    fun apply(
+        items: List<LibraryItem>,
+        filter: LibraryFilter,
+        lexicon: QueryLexicon = QueryLexicon.of(items),
+    ): List<LibraryItem> {
+        val keywords = lexicon.tokenize(filter.query)
+        val selectedTags = filter.tags.map { it.trim() }.filter { it.isNotEmpty() }
+        val matchAll = filter.matchMode == TagMatchMode.ALL
+        return items.filter { item ->
+            if (filter.categories.isNotEmpty() && item.category !in filter.categories) return@filter false
+            val tagHit = when {
+                selectedTags.isEmpty() -> true
+                matchAll -> selectedTags.all { item.hasTagKey(it) }
+                else -> selectedTags.any { item.hasTagKey(it) }
+            }
+            if (!tagHit) return@filter false
+            when {
+                keywords.isEmpty() -> true
+                matchAll -> keywords.all { item.matchesKeyword(it) }
+                else -> keywords.any { item.matchesKeyword(it) }
+            }
+        }
+    }
 
     /** 各命名空间下的标签频次（降序，同频按名称）。 */
     fun tagCounts(items: List<LibraryItem>): Map<String, List<TagStat>> {

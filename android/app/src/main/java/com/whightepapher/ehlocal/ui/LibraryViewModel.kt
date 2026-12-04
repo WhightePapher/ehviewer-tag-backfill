@@ -8,6 +8,8 @@ import com.whightepapher.ehlocal.EhlocalApp
 import com.whightepapher.ehlocal.core.LibraryFilter
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.LibraryQuery
+import com.whightepapher.ehlocal.core.QueryLexicon
+import com.whightepapher.ehlocal.core.TagMatchMode
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.CoverStore
 import com.whightepapher.ehlocal.data.ExportState
@@ -50,6 +52,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _tags = MutableStateFlow<Set<String>>(emptySet())
     val tags: StateFlow<Set<String>> = _tags.asStateFlow()
 
+    private val _matchMode = MutableStateFlow(repository.settings.tagMatchMode)
+    val matchMode: StateFlow<TagMatchMode> = _matchMode.asStateFlow()
+
     private val _rootPath = MutableStateFlow(repository.settings.rootPath)
     val rootPath: StateFlow<String> = _rootPath.asStateFlow()
 
@@ -72,14 +77,34 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 过滤在 Dispatchers.Default 上算（搜索串已在 [LibraryItem] 构造时拼好），
      * 结果去重后再进 UI，避免等价结果把整个网格刷一遍。
+     *
+     * [indexed] 里带着按当前标签名建好的词表：敲关键词时不用每次重扫 1700 本的标签，
+     * 切到「任一匹配」也只是换一个 all/any，列表还是同一条链路。
      */
+    private val indexed: StateFlow<IndexedLibrary> = items
+        .map { IndexedLibrary(it, QueryLexicon.of(it)) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            IndexedLibrary(emptyList(), QueryLexicon.EMPTY),
+        )
+
     val filtered: StateFlow<List<LibraryItem>> =
-        combine(items, debouncedQuery, _categories, _tags) { all, query, categories, tags ->
-            LibraryQuery.apply(all, LibraryFilter(query, categories, tags))
+        combine(indexed, debouncedQuery, _categories, _tags, _matchMode) { library, query, categories, tags, mode ->
+            LibraryQuery.apply(library.items, LibraryFilter(query, categories, tags, mode), library.lexicon)
         }
             .flowOn(Dispatchers.Default)
             .distinctUntilChanged()
             .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    /** 顶部统计用：有没有在筛选（关键词 / 类型 / 标签）。只在状态变化时发，不跟着每个字符重组。 */
+    val filterActive: StateFlow<Boolean> =
+        combine(debouncedQuery, _categories, _tags) { query, categories, tags ->
+            query.isNotBlank() || categories.isNotEmpty() || tags.isNotEmpty()
+        }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
 
     val tagStats: StateFlow<Map<String, List<TagStat>>> = items
         .map { LibraryQuery.tagCounts(it) }
@@ -125,6 +150,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearTags() {
         _tags.value = emptySet()
+    }
+
+    /** 切「全部匹配 / 任一匹配」：立即生效，同时写进 SharedPreferences（下次启动保持）。 */
+    fun setMatchMode(mode: TagMatchMode) {
+        if (_matchMode.value == mode) return
+        _matchMode.value = mode
+        repository.settings.tagMatchMode = mode
     }
 
     fun scan(incremental: Boolean) {
@@ -238,3 +270,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (item.coverRef?.startsWith("content://") == true) item.dirname
         else "${repository.settings.rootPath.trimEnd('/')}/${item.dirname}"
 }
+
+/** 库快照 + 由它算出的关键词词表；只在 items 变化时重建一次。 */
+private data class IndexedLibrary(val items: List<LibraryItem>, val lexicon: QueryLexicon)
