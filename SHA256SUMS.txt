@@ -1,0 +1,2 @@
+c1ea02c63c7d6af27713a9523190cb5745e54c179afb2d5198733338673569a9  EHLocal-debug.apk
+e351f299f0ebba08a2fca11ea03afef5a134d3e95fef5a910a70f0aea1e0a9c1  EHLocal-release.apk
