@@ -50,6 +50,29 @@ object ErrorText {
 }
 
 /**
+ * 失败的性质，决定落库成哪个 tag_state：
+ *  - [RETRY]     连接类（代理没开 / 端口不对 / 超时 / DNS）→ 4「待重试」，下次点「更新标签」自动带上；
+ *  - [PERMANENT] 服务端明确答复（HTTP 400/404、token 无效、banned）→ 2「失败」，只在「重试失败」时复位。
+ *
+ * banned 本身会触发熔断 + 冷却，不走到落库这一步；这里把它归到 PERMANENT 只是兜底。
+ */
+enum class FailKind {
+    RETRY,
+    PERMANENT,
+    ;
+
+    companion object {
+        fun ofException(error: Throwable): FailKind = when (error) {
+            is ConnectException, is SocketTimeoutException, is UnknownHostException -> RETRY
+            else -> PERMANENT
+        }
+
+        /** 502/504 是代理或网关这侧没通（上游根本没答复），当连接类；其余 HTTP 码是服务端明确错误。 */
+        fun ofHttp(code: Int): FailKind = if (code == 502 || code == 504) RETRY else PERMANENT
+    }
+}
+
+/**
  * e-hentai 的限流页（HTTP 200 HTML）里带 `banned` 和
  * `The ban expires in 8 hours and 21 minutes`。解析出剩余冷却时间，
  * 用来在本地记 cooldownUntil —— 冷却期内一个请求都不发。

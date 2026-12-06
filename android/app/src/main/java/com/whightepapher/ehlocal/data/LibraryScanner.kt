@@ -123,24 +123,27 @@ class LibraryScanner(private val context: Context) {
         }
 
         val gid = info?.gid ?: SpiderInfoParser.gidFromDirName(name) ?: return null
-        val cover = children
+        val images = children
             .asSequence()
             .filter {
                 it.isFile && !it.name.orEmpty().startsWith('.') &&
                     it.name.orEmpty().substringAfterLast('.', "").lowercase() in IMAGE_EXTENSIONS
             }
-            .minByOrNull { it.name.orEmpty() }
-            ?.uri
-            ?.toString()
+            .sortedBy { it.name.orEmpty() }
+            .toList()
+        val cover = images.firstOrNull()?.uri?.toString()
+        val mtime = dir.lastModified()
 
         return ScannedRecord(
             dirname = name,
             gid = gid,
             token = info?.token,
-            pages = info?.pages,
+            // 页数优先取 `.ehviewer` 里记的；没有再数目录里的图片文件
+            pages = info?.pages?.takeIf { it > 0 } ?: images.size.takeIf { it > 0 },
             source = if (info != null) SOURCE_EHV else SOURCE_DIRNAME,
             cover = cover,
-            dirMtime = dir.lastModified(),
+            dirMtime = mtime,
+            downloadedAt = mtime,
         )
     }
 

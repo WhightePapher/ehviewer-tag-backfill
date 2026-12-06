@@ -12,6 +12,8 @@ data class ScannedRecord(
     val cover: String?,
     /** 目录的 lastModified：下次增量扫描据此判断要不要重新解析。 */
     val dirMtime: Long = 0L,
+    /** 目录 mtime（毫秒），主页「下载时间」排序用；与 [dirMtime] 同源。 */
+    val downloadedAt: Long = dirMtime,
 )
 
 data class FileScanResult(
@@ -96,6 +98,7 @@ object FileLibraryScan {
 
     fun readRecord(dir: File): ScannedRecord? {
         val name = dir.name
+        val mtime = dir.lastModified()
         val info = try {
             val spider = File(dir, SOURCE_EHV)
             if (spider.isFile && spider.length() in 1L..1_000_000L) {
@@ -108,25 +111,30 @@ object FileLibraryScan {
         }
 
         val gid = info?.gid ?: SpiderInfoParser.gidFromDirName(name) ?: return null
-        val cover = try {
-            firstImage(dir)?.absolutePath
+        val images = try {
+            imageFiles(dir)
         } catch (e: Exception) {
-            null
+            emptyList()
         }
         return ScannedRecord(
             dirname = name,
             gid = gid,
             token = info?.token,
-            pages = info?.pages,
+            // 页数优先取 `.ehviewer` 里记的；没有再数目录里的图片文件
+            pages = info?.pages?.takeIf { it > 0 } ?: images.size.takeIf { it > 0 },
             source = if (info != null) SOURCE_EHV else SOURCE_DIRNAME,
-            cover = cover,
-            dirMtime = dir.lastModified(),
+            cover = images.firstOrNull()?.absolutePath,
+            dirMtime = mtime,
+            downloadedAt = mtime,
         )
     }
 
-    fun firstImage(dir: File): File? =
+    /** 目录里的图片文件（按文件名排序，跳过隐藏文件）。 */
+    fun imageFiles(dir: File): List<File> =
         dir.listFiles()
-            ?.asSequence()
             ?.filter { it.isFile && !it.name.startsWith('.') && it.extension.lowercase() in IMAGE_EXTENSIONS }
-            ?.minByOrNull { it.name }
+            ?.sortedBy { it.name }
+            .orEmpty()
+
+    fun firstImage(dir: File): File? = imageFiles(dir).firstOrNull()
 }

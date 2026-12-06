@@ -23,6 +23,8 @@ data class LibraryItem(
     val tags: List<TagRef>,
     val tagState: Int,
     val tagError: String?,
+    /** 目录 mtime（毫秒），主页「下载时间」排序用；老行迁移时从 dir_mtime 回填。 */
+    val downloadedAt: Long = 0L,
 ) {
     val displayTitle: String = firstNonBlank(title, titleJpn) ?: dirname
 
@@ -91,6 +93,12 @@ data class LibraryItem(
 
         /** 从绿e（SXJ）的 eh.db / JSON 离线导入的标签；不再进 gdata 的待抓列表。 */
         const val TAG_IMPORTED = 3
+
+        /**
+         * 待重试：上一轮是连接类失败（代理没开 / 端口不对 / 超时 / DNS）。
+         * 下次点「更新标签」会自动带上，不算「失败」。
+         */
+        const val TAG_RETRY = 4
     }
 }
 

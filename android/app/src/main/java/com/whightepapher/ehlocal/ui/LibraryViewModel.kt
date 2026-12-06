@@ -9,7 +9,9 @@ import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.LibraryFilter
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.LibraryQuery
+import com.whightepapher.ehlocal.core.LibrarySort
 import com.whightepapher.ehlocal.core.QueryLexicon
+import com.whightepapher.ehlocal.core.SortOrder
 import com.whightepapher.ehlocal.core.TagMatchMode
 import com.whightepapher.ehlocal.core.TagStat
 import com.whightepapher.ehlocal.data.CoverStore
@@ -18,6 +20,7 @@ import com.whightepapher.ehlocal.data.LibraryStats
 import com.whightepapher.ehlocal.data.ScanState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -56,6 +59,10 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val _matchMode = MutableStateFlow(repository.settings.tagMatchMode)
     val matchMode: StateFlow<TagMatchMode> = _matchMode.asStateFlow()
 
+    /** 主页排序键（默认下载时间新→旧），改了立刻写 SharedPreferences。 */
+    private val _sortOrder = MutableStateFlow(repository.settings.sortOrder)
+    val sortOrder: StateFlow<SortOrder> = _sortOrder.asStateFlow()
+
     /** 筛选面板展开状态：默认折叠，改了立刻写 SharedPreferences。 */
     private val _filterPanelExpanded = MutableStateFlow(repository.settings.filterPanelExpanded)
     val filterPanelExpanded: StateFlow<Boolean> = _filterPanelExpanded.asStateFlow()
@@ -84,8 +91,11 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     private val debouncedQuery = _query.debounce(150).distinctUntilChanged()
 
     /**
-     * 过滤在 Dispatchers.Default 上算（搜索串已在 [LibraryItem] 构造时拼好），
+     * 筛选在 Dispatchers.Default 上算（搜索串已在 [LibraryItem] 构造时拼好），
      * 结果去重后再进 UI，避免等价结果把整个网格刷一遍。
+     *
+     * 顺序是「先筛选（LibraryQuery）→ 再排序（LibrarySort）」：排序只重排命中集合，
+     * 不会把筛选结果搞乱；同值以 dirname 兜底，顺序可复现。
      *
      * [indexed] 里带着按当前标签名建好的词表：敲关键词时不用每次重扫 1700 本的标签，
      * 切到「任一匹配」也只是换一个 all/any，列表还是同一条链路。
@@ -99,9 +109,18 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
             IndexedLibrary(emptyList(), QueryLexicon.EMPTY),
         )
 
+    /** 匹配模式 + 排序键合成一个下游流：combine 的 5 参重载不够用，先合并再喂。 */
+    private val viewOptions: Flow<ViewOptions> =
+        combine(_matchMode, _sortOrder) { mode, sort -> ViewOptions(mode, sort) }
+
     val filtered: StateFlow<List<LibraryItem>> =
-        combine(indexed, debouncedQuery, _categories, _tags, _matchMode) { library, query, categories, tags, mode ->
-            LibraryQuery.apply(library.items, LibraryFilter(query, categories, tags, mode), library.lexicon)
+        combine(indexed, debouncedQuery, _categories, _tags, viewOptions) { library, query, categories, tags, options ->
+            val hits = LibraryQuery.apply(
+                library.items,
+                LibraryFilter(query, categories, tags, options.matchMode),
+                library.lexicon,
+            )
+            LibrarySort.apply(hits, options.sortOrder)
         }
             .flowOn(Dispatchers.Default)
             .distinctUntilChanged()
@@ -166,6 +185,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         if (_matchMode.value == mode) return
         _matchMode.value = mode
         repository.settings.tagMatchMode = mode
+    }
+
+    /** 切主页排序：立即重排，同时写进 SharedPreferences `sortOrder`（重启保持）。 */
+    fun setSortOrder(order: SortOrder) {
+        if (_sortOrder.value == order) return
+        _sortOrder.value = order
+        repository.settings.sortOrder = order
     }
 
     /** 展开 / 收起筛选面板（折叠时只留一条扁筛选栏，把屏幕让给封面网格）。 */
@@ -295,3 +321,6 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
 
 /** 库快照 + 由它算出的关键词词表；只在 items 变化时重建一次。 */
 private data class IndexedLibrary(val items: List<LibraryItem>, val lexicon: QueryLexicon)
+
+/** 会影响「显示哪几本、按什么顺序」的两个用户选项。 */
+private data class ViewOptions(val matchMode: TagMatchMode, val sortOrder: SortOrder)

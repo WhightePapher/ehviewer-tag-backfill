@@ -9,11 +9,18 @@ import com.whightepapher.ehlocal.core.BatchSpace
 import com.whightepapher.ehlocal.core.CbzCancelledException
 import com.whightepapher.ehlocal.core.ExportException
 import com.whightepapher.ehlocal.core.ExportFormat
+import com.whightepapher.ehlocal.core.FetchGate
+import com.whightepapher.ehlocal.core.FetchTarget
 import com.whightepapher.ehlocal.core.GdataBatcher
 import com.whightepapher.ehlocal.core.HttpUrlConnectionTransport
 import com.whightepapher.ehlocal.core.ImportSummary
 import com.whightepapher.ehlocal.core.LibraryItem
+import com.whightepapher.ehlocal.core.MetaResult
+import com.whightepapher.ehlocal.core.ProxyGuard
 import com.whightepapher.ehlocal.core.SxjImporter
+import com.whightepapher.ehlocal.core.TagFetchRunner
+import com.whightepapher.ehlocal.core.TagRunOutcome
+import com.whightepapher.ehlocal.core.TagStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +57,8 @@ sealed interface FetchState {
         val ok: Int,
         val failed: Int,
         val message: String?,
+        /** 连接类失败（待重试），不算进 [failed]。 */
+        val retry: Int = 0,
     ) : FetchState
 
     data class Done(
@@ -60,10 +69,15 @@ sealed interface FetchState {
         val message: String?,
         val remaining: Int,
         val cooldownUntil: Long?,
+        /** 本轮落成「待重试」的条数（tag_state=4）。 */
+        val retry: Int = 0,
     ) : FetchState
 
     /** 冷却期内点「更新标签 / 重试失败」：一个请求都不发。 */
     data class Cooldown(val remainingMinutes: Int, val until: Long) : FetchState
+
+    /** 代理预检没过：一个请求都没发，一行都没写。 */
+    data class ProxyBlocked(val message: String) : FetchState
 
     data class Failed(val message: String) : FetchState
 }
@@ -178,8 +192,11 @@ class LibraryRepository(private val app: Application) {
     }
 
     /**
-     * 温和抓取：只取 tag_state=0 且 token 非空的 gid，单次最多 200 本；
-     * 每批落库，中断后再点就是断点续传。冷却期内直接返回提示，不发请求。
+     * 温和抓取：只取 `tag_state IN (0, 4)` 且 token 非空的 gid（4 = 连接类失败，下次自动带上），
+     * 单次最多 200 本；每批落库，中断后再点就是断点续传。
+     *
+     * 开跑前先做一次 1.5s 的代理 TCP 预检：连不上就整批不跑、一行不写
+     * （以前会把 1718 本逐本写成「连接被拒」，看着像扫不上）。冷却期内直接返回提示，不发请求。
      */
     suspend fun updateTags(includeFailed: Boolean = false) {
         if (_fetchState.value is FetchState.Running) return
@@ -188,20 +205,31 @@ class LibraryRepository(private val app: Application) {
             return
         }
         fetchAbort = false
-        _fetchState.value = FetchState.Running(0, 0, 0, 0, null)
         try {
+            // 预检在置 Running 之前：失败时按钮还是可点的，也不会写任何 tag_state。
+            val gate = withContext(io) { ProxyGuard.check(settings.proxy) }
+            if (gate is FetchGate.Blocked) {
+                _fetchState.value = FetchState.ProxyBlocked(gate.reason)
+                return
+            }
+            _fetchState.value = FetchState.Running(0, 0, 0, 0, null)
             withContext(io) {
-                if (includeFailed) db.resetFailed()
-                val plan = db.pendingTargets(includeFailed = false)
-                if (plan.isEmpty()) {
-                    _fetchState.value = FetchState.Done(0, 0, 0, false, null, 0, null)
-                    return@withContext
+                val store = object : TagStore {
+                    override fun resetFailed() = db.resetFailed()
+
+                    override fun pendingTargets(includeFailed: Boolean): List<FetchTarget> =
+                        db.pendingTargets(includeFailed)
+
+                    override fun applyResults(results: Map<Long, MetaResult>) = db.applyResults(results)
                 }
                 val batcher = GdataBatcher(
                     transport = HttpUrlConnectionTransport(settings.proxy),
                 )
-                val run = batcher.run(
-                    targets = plan,
+                val outcome = TagFetchRunner.run(
+                    gate = gate,
+                    store = store,
+                    batcher = batcher,
+                    includeFailed = includeFailed,
                     onProgress = { progress ->
                         _fetchState.value = FetchState.Running(
                             done = progress.done,
@@ -209,21 +237,33 @@ class LibraryRepository(private val app: Application) {
                             ok = progress.ok,
                             failed = progress.failed,
                             message = progress.message,
+                            retry = progress.retry,
                         )
                     },
-                    onBatch = { batch -> db.applyResults(batch) },
                     shouldContinue = { !fetchAbort },
                 )
-                run.cooldownUntil?.let(::setCooldown)
-                _fetchState.value = FetchState.Done(
-                    ok = run.ok,
-                    failed = run.failed,
-                    attempted = run.attempted,
-                    aborted = run.aborted,
-                    message = run.abortMessage,
-                    remaining = run.remaining,
-                    cooldownUntil = run.cooldownUntil,
-                )
+                when (outcome) {
+                    is TagRunOutcome.Blocked ->
+                        _fetchState.value = FetchState.ProxyBlocked(outcome.reason)
+
+                    TagRunOutcome.NothingToDo ->
+                        _fetchState.value = FetchState.Done(0, 0, 0, false, null, 0, null)
+
+                    is TagRunOutcome.Done -> {
+                        val run = outcome.run
+                        run.cooldownUntil?.let(::setCooldown)
+                        _fetchState.value = FetchState.Done(
+                            ok = run.ok,
+                            failed = run.failed,
+                            attempted = run.attempted,
+                            aborted = run.aborted,
+                            message = run.abortMessage,
+                            remaining = run.remaining,
+                            cooldownUntil = run.cooldownUntil,
+                            retry = run.retry,
+                        )
+                    }
+                }
             }
             reload()
         } catch (e: CancellationException) {

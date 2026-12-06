@@ -15,6 +15,7 @@ import com.whightepapher.ehlocal.core.MetaResult
 import com.whightepapher.ehlocal.core.ScanSql
 import com.whightepapher.ehlocal.core.ScannedRecord
 import com.whightepapher.ehlocal.core.TagRef
+import com.whightepapher.ehlocal.core.TagSql
 
 data class ScanOutcome(
     val presentDirnames: List<String>,
@@ -30,7 +31,10 @@ data class ScanOutcome(
 data class LibraryStats(
     val total: Int = 0,
     val withTags: Int = 0,
+    /** 服务端明确错误（tag_state=2），只在「重试失败」时复位。 */
     val failedTags: Int = 0,
+    /** 连接类失败（tag_state=4），下次点「更新标签」自动带上。 */
+    val retryTags: Int = 0,
     val pendingTags: Int = 0,
     val missingToken: Int = 0,
 ) {
@@ -52,6 +56,12 @@ class LibraryDb(context: Context) :
         // v2：记住每个目录的 mtime，冷启动只补扫新增/变化的目录
         if (oldVersion < 2) {
             db.execSQL(LibrarySchema.ALTER_V2_DIR_MTIME)
+        }
+        // v3：主页排序要的 downloaded_at；老行先回填，再把「连接类失败」改成待重试
+        if (oldVersion < 3) {
+            db.execSQL(LibrarySchema.ALTER_V3_DOWNLOADED_AT)
+            db.execSQL(LibrarySchema.BACKFILL_V3_DOWNLOADED_AT)
+            db.execSQL(LibrarySchema.MIGRATE_V3_RETRY_STATE)
         }
     }
 
@@ -88,9 +98,14 @@ class LibraryDb(context: Context) :
         }
     }
 
-    /** 待拉标签的 gid（已有 token 的才查得到）。 */
+    /**
+     * 待拉标签的 gid（已有 token 的才查得到）。
+     *
+     * `tag_state=4`（连接类失败）永远算待抓：下次点「更新标签」会自动带上；
+     * 只有「重试失败」才把 2 也一起放进来。
+     */
     fun pendingTargets(includeFailed: Boolean): List<FetchTarget> {
-        val stateClause = if (includeFailed) "(tag_state = 0 OR tag_state = 2)" else "tag_state = 0"
+        val stateClause = TagSql.pendingStateClause(includeFailed)
         val sql = """
             SELECT gid, token FROM galleries
             WHERE token IS NOT NULL AND token <> '' AND $stateClause
@@ -131,11 +146,7 @@ class LibraryDb(context: Context) :
 
                     is MetaResult.Failed -> db.update(
                         "galleries",
-                        ContentValues().apply {
-                            put("tag_state", LibraryItem.TAG_FAILED)
-                            put("tag_error", result.error)
-                            put("updated_at", now)
-                        },
+                        TagSql.failedValues(result.kind, result.error, now).toContentValues(),
                         "gid = ?",
                         arrayOf(gid.toString()),
                     )
@@ -169,7 +180,7 @@ class LibraryDb(context: Context) :
         val out = ArrayList<LibraryItem>()
         val sql = """
             SELECT dirname, gid, token, COALESCE(pages, filecount), source, cover,
-                   title, title_jpn, category, tags, tag_state, tag_error
+                   title, title_jpn, category, tags, tag_state, tag_error, downloaded_at
             FROM galleries
             ORDER BY dirname COLLATE NOCASE
         """.trimIndent()
@@ -189,6 +200,7 @@ class LibraryDb(context: Context) :
                         tags = TagRef.decode(if (cursor.isNull(9)) null else cursor.getString(9)),
                         tagState = cursor.getInt(10),
                         tagError = if (cursor.isNull(11)) null else cursor.getString(11),
+                        downloadedAt = if (cursor.isNull(12)) 0L else cursor.getLong(12),
                     )
                 )
             }
@@ -202,7 +214,8 @@ class LibraryDb(context: Context) :
             SELECT COUNT(*),
                    SUM(CASE WHEN tag_state IN (1, 3) THEN 1 ELSE 0 END),
                    SUM(CASE WHEN tag_state = 2 THEN 1 ELSE 0 END),
-                   SUM(CASE WHEN tag_state = 0 AND token IS NOT NULL AND token <> '' THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN tag_state = 4 THEN 1 ELSE 0 END),
+                   SUM(CASE WHEN tag_state IN (0, 4) AND token IS NOT NULL AND token <> '' THEN 1 ELSE 0 END),
                    SUM(CASE WHEN token IS NULL OR token = '' THEN 1 ELSE 0 END)
             FROM galleries
             """.trimIndent(),
@@ -213,8 +226,9 @@ class LibraryDb(context: Context) :
                 total = cursor.getInt(0),
                 withTags = cursor.getInt(1),
                 failedTags = cursor.getInt(2),
-                pendingTags = cursor.getInt(3),
-                missingToken = cursor.getInt(4),
+                retryTags = cursor.getInt(3),
+                pendingTags = cursor.getInt(4),
+                missingToken = cursor.getInt(5),
             )
         }
     }
@@ -272,14 +286,19 @@ class LibraryDb(context: Context) :
         return out
     }
 
-    /** 数据库里已有记录、只是 mtime 未知：只补记 mtime，不碰其它列。 */
+    /** 数据库里已有记录、只是 mtime 未知：只补记 mtime（和排序用的 downloaded_at），不碰其它列。 */
     fun stampMtimes(stamps: Map<String, Long>) {
         if (stamps.isEmpty()) return
         val db = writableDatabase
         db.beginTransaction()
         try {
             for ((dirname, mtime) in stamps) {
-                db.execSQL("UPDATE galleries SET dir_mtime = ? WHERE dirname = ?", arrayOf(mtime, dirname))
+                db.execSQL(
+                    "UPDATE galleries SET dir_mtime = ?, " +
+                        "downloaded_at = CASE WHEN downloaded_at = 0 THEN ? ELSE downloaded_at END " +
+                        "WHERE dirname = ?",
+                    arrayOf(mtime, mtime, dirname),
+                )
             }
             db.setTransactionSuccessful()
         } finally {
@@ -302,7 +321,7 @@ class LibraryDb(context: Context) :
 
     companion object {
         private const val DB_NAME = "ehlocal.db"
-        private const val DB_VERSION = 2
+        private const val DB_VERSION = 3
     }
 }
 

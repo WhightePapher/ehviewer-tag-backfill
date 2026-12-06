@@ -95,6 +95,7 @@ import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.FilterSummary
 import com.whightepapher.ehlocal.core.FilterSummaryText
 import com.whightepapher.ehlocal.core.LibraryItem
+import com.whightepapher.ehlocal.core.SortOrder
 import com.whightepapher.ehlocal.core.TagMatchMode
 import com.whightepapher.ehlocal.core.TagSearch
 import com.whightepapher.ehlocal.core.TagStat
@@ -122,6 +123,7 @@ fun LibraryScreen(
     val selectedCategories by viewModel.categories.collectAsStateWithLifecycle()
     val selectedTags by viewModel.tags.collectAsStateWithLifecycle()
     val matchMode by viewModel.matchMode.collectAsStateWithLifecycle()
+    val sortOrder by viewModel.sortOrder.collectAsStateWithLifecycle()
     val filterActive by viewModel.filterActive.collectAsStateWithLifecycle()
     val tagStats by viewModel.tagStats.collectAsStateWithLifecycle()
     val categoryCounts by viewModel.categoryCounts.collectAsStateWithLifecycle()
@@ -193,6 +195,10 @@ fun LibraryScreen(
         val state = fetchState
         if (state is FetchState.Cooldown) {
             toast(context, "上次被限流，还需等待 ${state.remainingMinutes} 分钟")
+        }
+        if (state is FetchState.ProxyBlocked) {
+            // 预检没过：整批一行都没写，给一次明确提示，别让人以为「扫不上」
+            toast(context, state.message, long = true)
         }
     }
 
@@ -297,6 +303,7 @@ fun LibraryScreen(
                     total = stats.total,
                     expanded = panelExpanded,
                     fetchState = fetchState,
+                    sortShort = sortOrder.short,
                     onToggle = viewModel::toggleFilterPanel,
                 )
 
@@ -314,11 +321,13 @@ fun LibraryScreen(
                         categoryCounts = categoryCounts,
                         selectedCategories = selectedCategories,
                         matchMode = matchMode,
+                        sortOrder = sortOrder,
                         namespaces = namespaces,
                         tagStats = tagStats,
                         selectedTags = selectedTags,
                         onUpdateTags = { viewModel.updateTags(includeFailed = false) },
                         onRetryFailed = { viewModel.updateTags(includeFailed = true) },
+                        onSortOrder = viewModel::setSortOrder,
                         onCancelFetch = viewModel::cancelFetch,
                         onClearCategories = viewModel::clearCategories,
                         onToggleCategory = viewModel::toggleCategory,
@@ -586,6 +595,7 @@ private fun FilterBar(
     total: Int,
     expanded: Boolean,
     fetchState: FetchState,
+    sortShort: String,
     onToggle: () -> Unit,
 ) {
     val running = fetchState as? FetchState.Running
@@ -626,12 +636,21 @@ private fun FilterBar(
                 modifier = Modifier.weight(1f),
             )
             Spacer(Modifier.width(8.dp))
-            Text(
-                "命中 $hits / $total",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-            )
+            // 面板收着也能看出当前排序（面板里有完整下拉）
+            Column(horizontalAlignment = Alignment.End) {
+                Text(
+                    "排序 $sortShort",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+                Text(
+                    "命中 $hits / $total",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                )
+            }
         }
         // 更新标签在跑时给一条 2dp 细进度：面板收着也知道还在动。
         if (running != null) {
@@ -654,11 +673,13 @@ private fun FilterPanel(
     categoryCounts: List<Pair<String, Int>>,
     selectedCategories: Set<String>,
     matchMode: TagMatchMode,
+    sortOrder: SortOrder,
     namespaces: List<String>,
     tagStats: Map<String, List<TagStat>>,
     selectedTags: Set<String>,
     onUpdateTags: () -> Unit,
     onRetryFailed: () -> Unit,
+    onSortOrder: (SortOrder) -> Unit,
     onCancelFetch: () -> Unit,
     onClearCategories: () -> Unit,
     onToggleCategory: (String) -> Unit,
@@ -669,24 +690,43 @@ private fun FilterPanel(
     onCollapse: () -> Unit,
 ) {
     val coolingMinutes = remainingMinutes(cooldownUntil)
+    var sortMenuOpen by remember { mutableStateOf(false) }
     Column(
         Modifier
             .fillMaxWidth()
             .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.18f))
             .padding(bottom = 2.dp),
     ) {
-        // 更新标签 + 本次进度 / 取消
+        // 第一行：排序下拉 + 更新标签（排序只重排筛选结果，不动命中集合）
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                "标签 ${stats.withTags}/${stats.total}",
+                "排序",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            if (stats.failedTags > 0) {
-                TextButton(onClick = onRetryFailed) { Text("重试失败 ${stats.failedTags}") }
+            Box {
+                TextButton(onClick = { sortMenuOpen = true }) {
+                    Text("${sortOrder.label} ▾", style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                }
+                DropdownMenu(expanded = sortMenuOpen, onDismissRequest = { sortMenuOpen = false }) {
+                    for (option in SortOrder.options) {
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    if (option == sortOrder) "✓ ${option.label}" else option.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                )
+                            },
+                            onClick = {
+                                sortMenuOpen = false
+                                onSortOrder(option)
+                            },
+                        )
+                    }
+                }
             }
             Spacer(Modifier.weight(1f))
             when (val running = fetchState) {
@@ -696,6 +736,25 @@ private fun FilterPanel(
                 }
 
                 else -> Button(onClick = onUpdateTags, enabled = stats.total > 0) { Text("更新标签") }
+            }
+        }
+
+        // 第二行：标签覆盖率 + 两种失败角标（待重试 = 连接类，失败 = 服务端明确错误）
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                "标签 ${stats.withTags}/${stats.total}",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            if (stats.retryTags > 0) {
+                // 下次点「更新标签」会自动带上；这里点一下就是立即重试
+                TextButton(onClick = onRetryFailed) { Text("待重试 ${stats.retryTags}") }
+            }
+            if (stats.failedTags > 0) {
+                TextButton(onClick = onRetryFailed) { Text("失败 ${stats.failedTags}") }
             }
         }
 
@@ -737,7 +796,11 @@ private fun FilterPanel(
                 val percent = if (state.total > 0) state.done.toFloat() / state.total else 0f
                 LinearProgressIndicator(progress = { percent }, modifier = Modifier.fillMaxWidth())
                 Text(
-                    "本次 ${state.done}/${state.total}（成功 ${state.ok}，失败 ${state.failed}）",
+                    buildString {
+                        append("本次 ${state.done}/${state.total}（成功 ${state.ok}，失败 ${state.failed}")
+                        if (state.retry > 0) append("，待重试 ${state.retry}")
+                        append("）")
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -761,8 +824,11 @@ private fun FilterPanel(
                     )
                 } else {
                     Text(
-                        "标签更新完成：成功 ${state.ok}，失败 ${state.failed}" +
-                            if (state.aborted) "（已停止）" else "",
+                        buildString {
+                            append("标签更新完成：成功 ${state.ok}，失败 ${state.failed}")
+                            if (state.retry > 0) append("，待重试 ${state.retry}")
+                            if (state.aborted) append("（已停止）")
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -787,6 +853,12 @@ private fun FilterPanel(
 
             is FetchState.Cooldown -> Text(
                 "上次被限流，还需等待 ${state.remainingMinutes} 分钟，本次一个请求都没发",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+
+            is FetchState.ProxyBlocked -> Text(
+                state.message,
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.error,
             )

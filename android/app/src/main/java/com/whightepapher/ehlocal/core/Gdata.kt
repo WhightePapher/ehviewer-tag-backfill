@@ -31,7 +31,9 @@ fun interface HttpTransport {
 
 sealed interface MetaResult {
     data class Ok(val meta: GalleryMeta) : MetaResult
-    data class Failed(val error: String) : MetaResult
+
+    /** [kind] 决定这行落库成 tag_state=4（待重试）还是 2（永久失败）。 */
+    data class Failed(val error: String, val kind: FailKind = FailKind.PERMANENT) : MetaResult
 }
 
 data class FetchTarget(val gid: Long, val token: String)
@@ -48,16 +50,20 @@ data class BatchProgress(
     /** 本次计划数，最多 [GdataBatcher.MAX_PER_RUN]。 */
     val total: Int,
     val ok: Int,
+    /** 服务端明确错误（永久失败）。 */
     val failed: Int,
     val batch: Int,
     val batches: Int,
     val message: String?,
+    /** 连接类失败（待重试），不算进 [failed]。 */
+    val retry: Int = 0,
 )
 
 /** 一次「更新标签」的总结。 */
 data class GdataRunResult(
     val results: Map<Long, MetaResult>,
     val ok: Int,
+    /** 服务端明确错误数（tag_state=2）。 */
     val failed: Int,
     /** 真正发过请求的条数（含失败的）。 */
     val attempted: Int,
@@ -67,6 +73,8 @@ data class GdataRunResult(
     val abortMessage: String?,
     /** 被限流时记下的 cooldownUntil（epoch millis）。 */
     val cooldownUntil: Long?,
+    /** 连接类失败数（tag_state=4，下次自动重试）。 */
+    val retry: Int = 0,
 )
 
 object GdataProtocol {
@@ -176,12 +184,22 @@ class GdataBatcher(
         val capped = if (limit in 1 until targets.size) targets.subList(0, limit).toList() else targets
         val collected = LinkedHashMap<Long, MetaResult>()
         if (capped.isEmpty()) {
-            return GdataRunResult(collected, 0, 0, 0, 0, false, null, null)
+            return GdataRunResult(
+                results = collected,
+                ok = 0,
+                failed = 0,
+                attempted = 0,
+                remaining = 0,
+                aborted = false,
+                abortMessage = null,
+                cooldownUntil = null,
+            )
         }
 
         val chunks = capped.chunked(batchSize.coerceAtLeast(1))
         var ok = 0
         var failed = 0
+        var retry = 0
         var attempted = 0
         var consecutiveFailures = 0
         var aborted = false
@@ -197,6 +215,7 @@ class GdataBatcher(
 
             var attempt = 0
             var batchError: String? = null
+            var batchKind = FailKind.PERMANENT
             var metas: Map<Long, GalleryMeta> = emptyMap()
             var failures: Map<Long, String> = emptyMap()
             var status = 0
@@ -210,6 +229,7 @@ class GdataBatcher(
                     transport.post(GdataProtocol.API_URL, GdataProtocol.buildBody(chunk), GdataProtocol.headers())
                 } catch (e: Exception) {
                     networkError = ErrorText.fromThrowable(e)
+                    batchKind = FailKind.ofException(e)
                     null
                 }
                 status = response?.code ?: 0
@@ -222,6 +242,7 @@ class GdataBatcher(
                     batchError = networkError
                 } else if (status !in 200..299) {
                     batchError = ErrorText.fromHttp(status, lastBody)
+                    batchKind = FailKind.ofHttp(status)
                     banned = BanNotice.isBanned(lastBody)
                 } else if (BanNotice.isBanned(lastBody)) {
                     // 限流页是 HTTP 200 的 HTML，必须按 banned 处理，不能当普通失败重试。
@@ -256,8 +277,8 @@ class GdataBatcher(
             val batchResult = LinkedHashMap<Long, MetaResult>()
             if (batchError != null) {
                 for (target in chunk) {
-                    batchResult[target.gid] = MetaResult.Failed(batchError)
-                    failed++
+                    batchResult[target.gid] = MetaResult.Failed(batchError, batchKind)
+                    if (batchKind == FailKind.RETRY) retry++ else failed++
                 }
                 consecutiveFailures++
             } else {
@@ -268,6 +289,7 @@ class GdataBatcher(
                         batchResult[target.gid] = MetaResult.Ok(meta)
                         ok++
                     } else {
+                        // 服务端逐本答复的错误（token 无效 / not found）是明确失败，不是连接类
                         batchResult[target.gid] = MetaResult.Failed(failures[target.gid] ?: "not found")
                         failed++
                     }
@@ -285,6 +307,7 @@ class GdataBatcher(
                     batch = index + 1,
                     batches = chunks.size,
                     message = batchError,
+                    retry = retry,
                 )
             )
 
@@ -305,6 +328,7 @@ class GdataBatcher(
             aborted = aborted,
             abortMessage = abortMessage,
             cooldownUntil = cooldownUntil,
+            retry = retry,
         )
     }
 

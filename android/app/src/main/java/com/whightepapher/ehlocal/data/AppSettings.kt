@@ -2,6 +2,7 @@ package com.whightepapher.ehlocal.data
 
 import android.content.Context
 import com.whightepapher.ehlocal.core.ExportFormat
+import com.whightepapher.ehlocal.core.SortOrder
 import com.whightepapher.ehlocal.core.TagMatchMode
 
 /** 轻量设置：下载根目录 / 可选 HTTP 代理 / SAF 目录授权 / 限流冷却期 / 标签匹配模式。 */
@@ -79,6 +80,14 @@ class AppSettings(context: Context) {
         get() = prefs.getBoolean(KEY_FILTER_PANEL, false)
         set(value) = prefs.edit().putBoolean(KEY_FILTER_PANEL, value).apply()
 
+    /**
+     * 主页排序键，存名字（不是序号），加新选项不会读错旧值。
+     * 默认「下载时间 新→旧」——刚下完的书要能立刻出现在首屏。
+     */
+    var sortOrder: SortOrder
+        get() = SortOrder.parse(prefs.getString(KEY_SORT_ORDER, null))
+        set(value) = prefs.edit().putString(KEY_SORT_ORDER, value.name.lowercase()).apply()
+
     /** 有 SAF 目录授权时优先走 SAF（用户拒绝了「所有文件访问」时的回退路径）。 */
     val useSaf: Boolean get() = !treeUri.isNullOrBlank()
 
@@ -93,6 +102,7 @@ class AppSettings(context: Context) {
         private const val KEY_TAG_MATCH = "tagMatchMode"
         private const val KEY_FILTER_PANEL = "filterPanelExpanded"
         private const val KEY_EXPORT_FORMAT = "exportFormat"
+        private const val KEY_SORT_ORDER = "sortOrder"
 
         const val DEFAULT_ROOT = "/sdcard/EHViewer/download"
 
