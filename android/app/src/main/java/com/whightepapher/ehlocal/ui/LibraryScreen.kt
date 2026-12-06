@@ -25,7 +25,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -38,6 +37,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -79,22 +79,22 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.DpOffset
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.core.ExportFormat
+import com.whightepapher.ehlocal.core.FilterFingerprint
 import com.whightepapher.ehlocal.core.FilterSummary
 import com.whightepapher.ehlocal.core.FilterSummaryText
 import com.whightepapher.ehlocal.core.LibraryItem
+import com.whightepapher.ehlocal.core.SelectionGuard
+import com.whightepapher.ehlocal.core.SelectionSnapshot
+import com.whightepapher.ehlocal.core.SelectionState
 import com.whightepapher.ehlocal.core.SortOrder
 import com.whightepapher.ehlocal.core.TagMatchMode
 import com.whightepapher.ehlocal.core.TagSearch
@@ -132,6 +132,8 @@ fun LibraryScreen(
     val cooldownUntil by viewModel.cooldownUntil.collectAsStateWithLifecycle()
     val exportState by viewModel.exportState.collectAsStateWithLifecycle()
     val batchState by viewModel.batchState.collectAsStateWithLifecycle()
+    val query by viewModel.query.collectAsStateWithLifecycle()
+    val exportFormat by viewModel.exportFormat.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var sheetNamespace by remember { mutableStateOf<String?>(null) }
@@ -143,12 +145,21 @@ fun LibraryScreen(
     // 网格状态提到这里：列表短暂变空（比如搜索中）再回来时滚动位置不会丢。
     val gridState = rememberLazyGridState()
 
-    // 全屏只有一个菜单：长按只记录「哪一本 + 按在哪个坐标」。
-    var menuTarget by remember { mutableStateOf<LibraryItem?>(null) }
-    var menuAnchor by remember { mutableStateOf(IntOffset.Zero) }
+    // 批量导出是否在跑：跑的时候导出按钮禁用（串行，正在写盘）。
+    val batchRunning = batchState is BatchExportState.Running || batchState is BatchExportState.Checking
 
-    // 多选导出的选择模式（只影响点卡片的行为，搜索/筛选照常用）。
+    // 多选导出的选择模式：长按直接进来（长按的那本自动勾上），单击勾选 / 取消勾选。
     val selection = remember { SelectionModel() }
+
+    // 当前筛选条件指纹 + 排序键：进选择模式时拍一张快照，之后只按「筛选变了」清空选择。
+    val filterFingerprint = remember(query, selectedCategories, selectedTags, matchMode) {
+        FilterFingerprint.of(query, selectedCategories, selectedTags, matchMode)
+    }
+    val viewSnapshot = remember(filterFingerprint, sortOrder) {
+        SelectionSnapshot(filterFingerprint, sortOrder)
+    }
+    val snapshotRef = remember { SnapshotRef() }
+    snapshotRef.value = viewSnapshot
 
     // 卡片只拿这一个稳定对象，不再每个 item 各系三个 lambda。
     val actions = remember(context, clipboard, viewModel, selection) {
@@ -169,21 +180,9 @@ fun LibraryScreen(
                 clipboard.setText(AnnotatedString(item.gid.toString()))
                 toast(context, "已复制 gid ${item.gid}")
             },
-            onExport = { item, format ->
-                if (viewModel.exportState.value is ExportState.Running) {
-                    toast(context, "正在导出，先等一下（返回键可取消）")
-                } else {
-                    toast(context, "开始导出 ${format.label}：${item.displayTitle}")
-                    viewModel.export(item, format)
-                }
-            },
-            onBatchSelect = { item ->
-                // 长按的那本先勾上，进选择模式就有 1 本，不用再点一次
-                selection.startWith(item)
-            },
-            onLongPress = { item, anchor ->
-                menuAnchor = anchor
-                menuTarget = item
+            onStartSelection = { item ->
+                // 长按 = 直接进选择模式，并把这本勾上（不再先弹菜单）
+                selection.startWith(item, snapshotRef.value)
             },
         )
     }
@@ -208,9 +207,23 @@ fun LibraryScreen(
         if (state is ScanState.Done) snackbarHostState.showSnackbar(scanDoneMessage(state))
     }
 
+    // 改筛选条件 / 搜索词 → 清空选择并提示（避免导出屏幕上看不见的书）；切排序不动选择。
+    LaunchedEffect(filterFingerprint) {
+        if (selection.count > 0 && SelectionGuard.shouldClear(selection.active, selection.snapshot, viewSnapshot)) {
+            selection.clear()
+            toast(context, "筛选变了，已清空选择")
+        }
+    }
+
+    // 导出完成（成功 / 取消）→ 清空选择、退出选择模式。
+    LaunchedEffect(batchState) {
+        if (batchState is BatchExportState.Done || batchState is BatchExportState.Cancelled) {
+            if (selection.active) selection.clear()
+        }
+    }
+
     // 导出中按返回键 = 取消：停下并删掉写了一半的文件（不退出 App）。
     // 多选模式下返回键 = 退出选择模式（批量导出进行中则先取消当前这本）。
-    val batchRunning = batchState is BatchExportState.Running || batchState is BatchExportState.Checking
     BackHandler(
         enabled = batchRunning || exportState is ExportState.Running || selection.active,
     ) {
@@ -258,25 +271,21 @@ fun LibraryScreen(
                     },
                     actions = {
                         if (selection.active) {
-                            TextButton(onClick = {
-                                // 只选当前屏幕里看得到的那些（滚动一下再点可以继续加）
-                                val visible = gridState.layoutInfo.visibleItemsInfo
-                                    .mapNotNull { info -> items.getOrNull(info.index) }
-                                selection.addAll(visible)
-                            }) { Text("全选本页") }
                             TextButton(
                                 onClick = {
-                                    val picked = selection.chosen
-                                    if (picked.isEmpty()) {
-                                        toast(context, "先选几本再导出")
-                                    } else {
-                                        selection.clear()
-                                        viewModel.exportBatch(picked)
-                                    }
+                                    // 全选 = 当前筛选结果全部勾上（不是只勾看得见的一屏）
+                                    selection.selectAll(items)
+                                    toast(context, "已全选 ${items.size} 本")
                                 },
-                                enabled = selection.count > 0,
-                            ) { Text("导出") }
-                            TextButton(onClick = { selection.clear() }) { Text("取消") }
+                                enabled = items.isNotEmpty() && !batchRunning,
+                            ) { Text("全选") }
+                            TextButton(
+                                onClick = { selection.clearPicked() },
+                                enabled = selection.count > 0 && !batchRunning,
+                            ) { Text("清空") }
+                            IconButton(onClick = { selection.clear() }) {
+                                Icon(Icons.Filled.Close, contentDescription = "退出选择模式")
+                            }
                         } else {
                             IconButton(onClick = { viewModel.scan(incremental = true) }) {
                                 Icon(Icons.Filled.Refresh, contentDescription = "重新扫描（增量）")
@@ -290,6 +299,26 @@ fun LibraryScreen(
             },
         ) { padding ->
             Column(Modifier.padding(padding).fillMaxSize()) {
+                // 选择模式工具栏：格式两段开关 + 导出 + ⋮ 单本动作（仅在恰好选中 1 本时可用）
+                if (selection.active) {
+                    SelectionBar(
+                        count = selection.count,
+                        format = exportFormat,
+                        only = selection.only,
+                        busy = batchRunning,
+                        onFormat = viewModel::setExportFormat,
+                        onExport = {
+                            val picked = selection.chosen
+                            if (picked.isEmpty()) {
+                                toast(context, "先选几本再导出")
+                            } else {
+                                viewModel.exportBatch(picked, exportFormat)
+                            }
+                        },
+                        actions = actions,
+                    )
+                }
+
                 if (!storageGranted) {
                     PermissionCard(onRequestPermission = onRequestPermission, onPickSaf = onPickSaf)
                 }
@@ -380,18 +409,6 @@ fun LibraryScreen(
             }
         }
 
-        // 唯一的一个菜单：0 尺寸锚点跟着长按坐标走。
-        val target = menuTarget
-        if (target != null) {
-            Box(Modifier.offset { menuAnchor }) {
-                GalleryMenu(
-                    item = target,
-                    onDismiss = { menuTarget = null },
-                    actions = actions,
-                )
-            }
-        }
-
         // 空间不够才弹：确认后继续，取消就什么都不做（一本都还没开始）。
         val spaceWarning = batchState as? BatchExportState.SpaceWarning
         if (spaceWarning != null) {
@@ -426,7 +443,7 @@ fun LibraryScreen(
             if (summary != null) {
                 AlertDialog(
                     onDismissRequest = viewModel::clearBatchState,
-                    title = { Text("批量导出") },
+                    title = { Text("批量导出 · ${summary.format.pick}") },
                     text = { Text(summary.report()) },
                     confirmButton = {
                         TextButton(onClick = viewModel::clearBatchState) { Text("知道了") }
@@ -510,56 +527,198 @@ private class CardActions(
     val onCopyPath: (LibraryItem) -> Unit,
     val onCopyUrl: (LibraryItem) -> Unit,
     val onCopyGid: (LibraryItem) -> Unit,
-    /** 长按菜单的两个导出入口：CBZ（带 ComicInfo.xml）/ 纯图片 ZIP（给 EH 导入）。 */
-    val onExport: (LibraryItem, ExportFormat) -> Unit,
-    /** 长按菜单「多选导出」：以这本为起点进入选择模式。 */
-    val onBatchSelect: (LibraryItem) -> Unit,
-    val onLongPress: (LibraryItem, IntOffset) -> Unit,
+    /** 长按 = 直接进选择模式，并把这一本勾上（不再先弹菜单）。 */
+    val onStartSelection: (LibraryItem) -> Unit,
 )
 
 /**
- * 选择模式的状态。用普通 `mutableStateOf` 而不是把 Set 一路传下去：
+ * 选择模式的界面状态：里面装的是纯逻辑的 [SelectionState]（core，有单测），
+ * 外面套一层 `mutableStateOf` 让卡片能重组。
+ *
  * 卡片只在「模式切换」和「自己是否被选中」这两种情况需要重组，
  * 搜索框/筛选条完全不受影响。
  */
 @Stable
 private class SelectionModel {
-    var active by mutableStateOf(false)
+    var state by mutableStateOf(SelectionState.EMPTY)
         private set
 
-    /** dirname → 书。存对象而不是只存 key：筛选条件变了也不会把已选的书弄丢。 */
-    var picked by mutableStateOf<Map<String, LibraryItem>>(emptyMap())
+    /** 进入选择模式那一刻的筛选/排序快照：之后只按「筛选变没变」决定清不清空。 */
+    var snapshot by mutableStateOf<SelectionSnapshot?>(null)
         private set
 
-    val count: Int get() = picked.size
+    val active: Boolean get() = state.active
 
-    val chosen: List<LibraryItem> get() = picked.values.toList()
+    val count: Int get() = state.count
 
-    fun contains(dirname: String): Boolean = dirname in picked
+    val chosen: List<LibraryItem> get() = state.chosen
 
-    fun startWith(item: LibraryItem) {
-        active = true
-        picked = mapOf(item.dirname to item)
+    /** 恰好选中 1 本时的那一本，否则 null（单本专属动作只对它可用）。 */
+    val only: LibraryItem? get() = state.only
+
+    fun contains(dirname: String): Boolean = state.contains(dirname)
+
+    fun startWith(item: LibraryItem, snapshot: SelectionSnapshot) {
+        state = state.startWith(item)
+        this.snapshot = snapshot
     }
 
     fun toggle(item: LibraryItem) {
-        picked = if (item.dirname in picked) picked - item.dirname else picked + (item.dirname to item)
+        state = state.toggle(item)
     }
 
-    fun addAll(more: Collection<LibraryItem>) {
-        if (more.isEmpty()) return
-        picked = picked + more.associateBy { it.dirname }
+    fun selectAll(items: Collection<LibraryItem>) {
+        state = state.selectAll(items)
     }
 
+    /** 清空勾选但留在选择模式里（N=0，导出按钮禁用）。 */
+    fun clearPicked() {
+        state = state.deselectAll()
+    }
+
+    /** 退出选择模式。 */
     fun clear() {
-        active = false
-        picked = emptyMap()
+        state = state.clear()
+        snapshot = null
     }
 }
 
-/** 卡片在窗口里的位置。故意不是 State：滚动时它每帧都变，写成 State 会引发重组风暴。 */
-private class AnchorHolder {
-    var position: IntOffset = IntOffset.Zero
+/** 当前筛选/排序快照的「最新值」：长按发生在卡片回调里，不能每次重组都重建 CardActions。 */
+private class SnapshotRef {
+    var value: SelectionSnapshot = SelectionSnapshot(FilterFingerprint())
+}
+
+/**
+ * 选择模式工具栏（顶部栏下面一行）：
+ * 左边两段开关挑导出格式（CBZ 压缩包 / 纯图片 ZIP），右边「导出 N 本」+ ⋮ 单本动作菜单。
+ *
+ * 格式选择直接写 SharedPreferences `exportFormat`，下次进选择模式沿用上次的选择。
+ */
+@Composable
+private fun SelectionBar(
+    count: Int,
+    format: ExportFormat,
+    only: LibraryItem?,
+    busy: Boolean,
+    onFormat: (ExportFormat) -> Unit,
+    onExport: () -> Unit,
+    actions: CardActions,
+) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
+            .padding(horizontal = 12.dp, vertical = 4.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            FormatSwitch(format = format, onChange = onFormat)
+            Spacer(Modifier.weight(1f))
+            Button(onClick = onExport, enabled = count > 0 && !busy) {
+                Text(if (count > 0) "导出 $count 本" else "导出")
+            }
+            SelectionOverflow(only = only, actions = actions)
+        }
+        Text(
+            format.hint,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+/** 导出格式两段开关：两个选项都看得见，点哪边就切哪边（切完立刻记进 SharedPreferences）。 */
+@Composable
+private fun FormatSwitch(format: ExportFormat, onChange: (ExportFormat) -> Unit) {
+    Row(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(2.dp),
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        for (option in ExportFormat.entries) {
+            val selected = option == format
+            Text(
+                option.pick,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent)
+                    .clickable { onChange(option) }
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+            )
+        }
+    }
+}
+
+/**
+ * 选择模式里的 `⋮` 溢出菜单：只放**单本专属动作**（复制目录路径 / 复制 e 站链接 / 复制 gid /
+ * 用图片查看器打开）。恰好选中 1 本时可用；选中 0 本或多本时这几项置灰。
+ */
+@Composable
+private fun SelectionOverflow(only: LibraryItem?, actions: CardActions) {
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(onClick = { open = true }) {
+            Icon(Icons.Filled.MoreVert, contentDescription = "更多（单本动作）")
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            val item = only
+            if (item == null) {
+                DropdownMenuItem(
+                    text = {
+                        Text(
+                            "单本动作：先只选 1 本",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    enabled = false,
+                    onClick = {},
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("复制目录路径") },
+                enabled = item != null,
+                onClick = {
+                    open = false
+                    item?.let(actions.onCopyPath)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("复制 e 站链接") },
+                enabled = item?.webUrl != null,
+                onClick = {
+                    open = false
+                    item?.let(actions.onCopyUrl)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("复制 gid") },
+                enabled = item != null,
+                onClick = {
+                    open = false
+                    item?.let(actions.onCopyGid)
+                },
+            )
+            DropdownMenuItem(
+                text = { Text("用图片查看器打开") },
+                enabled = item != null,
+                onClick = {
+                    open = false
+                    item?.let(actions.onOpen)
+                },
+            )
+        }
+    }
 }
 
 @Composable
@@ -1027,7 +1186,6 @@ private fun GalleryCard(
     actions: CardActions,
     selection: SelectionModel,
 ) {
-    val anchor = remember { AnchorHolder() }
     val selecting = selection.active
     val checked = selecting && selection.contains(item.dirname)
     val shape = RoundedCornerShape(10.dp)
@@ -1040,21 +1198,14 @@ private fun GalleryCard(
                 // 选中态：明显的一圈主色描边（卡片本身不加 padding，描边不挤内容）
                 if (checked) Modifier.border(2.dp, MaterialTheme.colorScheme.primary, shape) else Modifier,
             )
-            .onGloballyPositioned { coordinates ->
-                // 菜单弹在长按的那张卡上：锚点取卡片靠上部的位置。
-                val origin = coordinates.positionInRoot()
-                anchor.position = IntOffset(
-                    origin.x.toInt() + coordinates.size.width / 3,
-                    origin.y.toInt() + coordinates.size.height / 3,
-                )
-            }
             .combinedClickable(
                 onClick = {
+                    // 选择模式下单击 = 勾选/取消勾选；平时单击还是打开图片查看器
                     if (selection.active) selection.toggle(item) else actions.onOpen(item)
                 },
                 onLongClick = {
-                    if (selection.active) selection.toggle(item)
-                    else actions.onLongPress(item, anchor.position)
+                    // 长按 = 直接进选择模式（这本自动勾上）；已经在选择模式里就当普通勾选
+                    if (selection.active) selection.toggle(item) else actions.onStartSelection(item)
                 },
             ),
     ) {
@@ -1159,64 +1310,7 @@ private fun CoverThumb(item: LibraryItem, covers: CoverStore, modifier: Modifier
     }
 }
 
-/** 全屏共用的一张菜单，锚点是长按坐标上的 0 尺寸 Box。 */
-@Composable
-private fun GalleryMenu(item: LibraryItem, onDismiss: () -> Unit, actions: CardActions) {
-    DropdownMenu(
-        expanded = true,
-        onDismissRequest = onDismiss,
-        offset = DpOffset(8.dp, 8.dp),
-    ) {
-        DropdownMenuItem(
-            text = {
-                Column {
-                    Text("导出压缩包 (CBZ)")
-                    Text(
-                        ExportFormat.CBZ.hint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            onClick = { onDismiss(); actions.onExport(item, ExportFormat.CBZ) },
-        )
-        DropdownMenuItem(
-            text = {
-                Column {
-                    Text("导出 ZIP（纯图片）")
-                    Text(
-                        ExportFormat.ZIP.hint,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            },
-            onClick = { onDismiss(); actions.onExport(item, ExportFormat.ZIP) },
-        )
-        DropdownMenuItem(
-            text = { Text("多选导出") },
-            onClick = { onDismiss(); actions.onBatchSelect(item) },
-        )
-        DropdownMenuItem(
-            text = { Text("复制目录路径") },
-            onClick = { onDismiss(); actions.onCopyPath(item) },
-        )
-        DropdownMenuItem(
-            text = { Text("复制 e 站链接") },
-            enabled = item.webUrl != null,
-            onClick = { onDismiss(); actions.onCopyUrl(item) },
-        )
-        DropdownMenuItem(
-            text = { Text("复制 gid") },
-            onClick = { onDismiss(); actions.onCopyGid(item) },
-        )
-        DropdownMenuItem(
-            text = { Text("用图片查看器打开") },
-            onClick = { onDismiss(); actions.onOpen(item) },
-        )
-    }
-}
-
+/** 某个命名空间下的标签全表（面板内可再搜子标签）。 */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TagFilterSheet(

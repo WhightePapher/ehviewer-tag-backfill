@@ -16,9 +16,9 @@ import com.whightepapher.ehlocal.core.DirEntry
 import com.whightepapher.ehlocal.core.ExportException
 import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.ExportPaths
+import com.whightepapher.ehlocal.core.ExportRecipe
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.LocalCbzTarget
-import com.whightepapher.ehlocal.core.ZipImages
 import java.io.File
 import java.io.FileInputStream
 import java.io.InputStream
@@ -127,14 +127,14 @@ class CbzExporter(
                     "这个目录里没有图片（只认 jpg/jpeg/png/webp/gif/bmp）：${source.displayPath}",
                 )
             }
-            // 纯图片 ZIP：包内条目强制重排成 00000001.<ext>，不写 ComicInfo.xml。
-            val zipEntries = if (format == ExportFormat.ZIP) ZipImages.numbered(names) else null
+            // CBZ / 纯图片 ZIP 共用同一套 writer，差别只有条目名与是否写 ComicInfo.xml，全在 ExportRecipe 里定。
+            val recipe = ExportRecipe.of(format, names)
             val target = resolveTarget()
             val existing = target.existingNames()
-            val fileName = CbzNames.planName(item.gid, title, existing, format.extension)
+            val fileName = CbzNames.planName(item.gid, title, existing, recipe.extension)
             val overwritten = fileName in existing
 
-            val comicInfo = if (format == ExportFormat.CBZ) {
+            val comicInfo = if (recipe.writeComicInfo) {
                 ComicInfo.build(
                     title = title,
                     titleJpn = item.titleJpn,
@@ -152,7 +152,7 @@ class CbzExporter(
                 if (isCancelled()) throw CbzCancelledException()
                 onState(ExportState.Running(title, ExportState.Phase.Prepare, index, names.size))
                 val handle = source.handle(name)
-                val entryName = zipEntries?.get(index)?.entryName ?: handle.name
+                val entryName = recipe.entryNames[index]
                 val crc = CbzWriter.crc32Of(handle::open, isCancelled)
                 pages += CbzPage(entryName, crc.size, crc.crc32, handle::open)
             }

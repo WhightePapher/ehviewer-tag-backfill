@@ -35,6 +35,8 @@ data class BatchExportSummary(
     val succeeded: Int,
     val failures: List<BatchExportFailure> = emptyList(),
     val cancelled: Boolean = false,
+    /** 这一轮用的导出格式：结果文案里必须说清楚（CBZ 压缩包 / 纯图片 ZIP）。 */
+    val format: ExportFormat = ExportFormat.DEFAULT,
 ) {
     val failed: Int get() = failures.size
 
@@ -42,19 +44,22 @@ data class BatchExportSummary(
     val processed: Int get() = succeeded + failures.size
 
     /**
-     * 结果对话框的正文：
+     * 结果对话框的正文（格式必须写清楚）：
      * ```
-     * 批量导出完成：成功 11 / 失败 1
+     * 已导出 11 本（CBZ 压缩包），失败 1
      * 失败：
      *   - 4289375-xxx：这个目录里没有图片
      * ```
      */
     fun report(): String {
         val sb = StringBuilder()
-        sb.append(if (cancelled) "批量导出已取消" else "批量导出完成")
-        sb.append("：成功 ").append(succeeded).append(" / 失败 ").append(failures.size)
         if (cancelled) {
+            sb.append("批量导出已取消（").append(format.pick).append("）：成功 ")
+                .append(succeeded).append(" / 失败 ").append(failures.size)
             sb.append("（已完成的 ").append(succeeded).append(" 本保留，没留下半成品）")
+        } else {
+            sb.append("已导出 ").append(succeeded).append(" 本（").append(format.pick).append("）")
+            if (failures.isNotEmpty()) sb.append("，失败 ").append(failures.size)
         }
         if (failures.isNotEmpty()) {
             sb.append('\n').append("失败：")
@@ -66,7 +71,8 @@ data class BatchExportSummary(
     }
 
     companion object {
-        fun success(requested: Int) = BatchExportSummary(requested, requested)
+        fun success(requested: Int, format: ExportFormat = ExportFormat.DEFAULT) =
+            BatchExportSummary(requested, requested, format = format)
     }
 }
 

@@ -236,10 +236,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         repository.clearExportState()
     }
 
-    /** 多选批量导出（串行）：点「导出」直接开跑，不弹框。 */
-    fun exportBatch(items: List<LibraryItem>) {
+    /**
+     * 多选批量导出（串行）：点「导出」直接开跑，不弹框。
+     * [format] 来自选择模式顶部的两段开关（默认沿用上次选择，存 SharedPreferences `exportFormat`）。
+     */
+    fun exportBatch(items: List<LibraryItem>, format: ExportFormat = _exportFormat.value) {
         if (items.isEmpty()) return
-        viewModelScope.launch { repository.exportBatch(items) }
+        viewModelScope.launch { repository.exportBatch(items, format) }
     }
 
     /** 空间不足提示里点「仍要继续」。 */
@@ -299,8 +302,9 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
         _exportTree.value = null
     }
 
-    /** 设置页切「批量导出默认格式」：CBZ / ZIP，立刻写 SharedPreferences。 */
+    /** 设置页 / 选择模式顶部两段开关切导出格式：CBZ / 纯图片 ZIP，立刻写 SharedPreferences `exportFormat`。 */
     fun setExportFormat(format: ExportFormat) {
+        if (_exportFormat.value == format) return
         repository.settings.exportFormat = format
         _exportFormat.value = repository.settings.exportFormat
     }

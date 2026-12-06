@@ -29,7 +29,7 @@ class BatchExportTest {
             failures = listOf(BatchExportFailure(4289375, "xxx", "这个目录里没有图片")),
         )
         assertEquals(
-            "批量导出完成：成功 11 / 失败 1\n" +
+            "已导出 11 本（CBZ 压缩包），失败 1\n" +
                 "失败：\n" +
                 "  - 4289375-xxx：这个目录里没有图片",
             summary.report(),
@@ -39,7 +39,7 @@ class BatchExportTest {
     @Test
     fun `report without failures has no failure section`() {
         val text = BatchExportSummary.success(3).report()
-        assertEquals("批量导出完成：成功 3 / 失败 0", text)
+        assertEquals("已导出 3 本（CBZ 压缩包）", text)
         assertFalse(text.contains("失败："))
     }
 
@@ -52,7 +52,7 @@ class BatchExportTest {
             cancelled = true,
         )
         val text = summary.report()
-        assertTrue(text.startsWith("批量导出已取消：成功 5 / 失败 1"))
+        assertTrue(text.startsWith("批量导出已取消（CBZ 压缩包）：成功 5 / 失败 1"))
         assertTrue(text.contains("保留"))
         assertTrue(text.contains("  - 7-Book：写不进去"))
         assertEquals(6, summary.processed)
@@ -62,6 +62,32 @@ class BatchExportTest {
     fun `failure label falls back to gid when the title is blank`() {
         val summary = BatchExportSummary(1, 0, listOf(BatchExportFailure(99, "   ", "磁盘满")))
         assertTrue(summary.report().contains("  - 99：磁盘满"))
+    }
+
+    @Test
+    fun `report names the format that was actually used`() {
+        assertEquals(
+            "已导出 3 本（CBZ 压缩包）",
+            BatchExportSummary(requested = 3, succeeded = 3, format = ExportFormat.CBZ).report(),
+        )
+        assertEquals(
+            "已导出 3 本（纯图片 ZIP）",
+            BatchExportSummary(requested = 3, succeeded = 3, format = ExportFormat.ZIP).report(),
+        )
+    }
+
+    @Test
+    fun `runner carries the chosen format into the summary`() {
+        val summary = BatchRunner.run(
+            items = listOf(1L),
+            gid = { it },
+            title = { "book$it" },
+            exportOne = { _, _ -> },
+            isCancelled = { false },
+            format = ExportFormat.ZIP,
+        )
+        assertEquals(ExportFormat.ZIP, summary.format)
+        assertTrue(summary.report().startsWith("已导出 1 本（纯图片 ZIP）"))
     }
 
     @Test
@@ -107,7 +133,7 @@ class BatchExportTest {
         assertEquals(listOf(BatchExportFailure(2L, "book2", "这个目录里没有图片")), summary.failures)
         assertFalse(summary.cancelled)
         assertEquals(
-            "批量导出完成：成功 2 / 失败 1\n失败：\n  - 2-book2：这个目录里没有图片",
+            "已导出 2 本（CBZ 压缩包），失败 1\n失败：\n  - 2-book2：这个目录里没有图片",
             summary.report(),
         )
         // 进度按「第几本/共几本」上报，写页数来自当前这本
@@ -139,7 +165,7 @@ class BatchExportTest {
         assertEquals(0, summary.failed)
         // 取消后第三本不再开跑
         assertEquals(1, summary.processed)
-        assertTrue(summary.report().startsWith("批量导出已取消：成功 1 / 失败 0"))
+        assertTrue(summary.report().startsWith("批量导出已取消（CBZ 压缩包）：成功 1 / 失败 0"))
     }
 
     @Test

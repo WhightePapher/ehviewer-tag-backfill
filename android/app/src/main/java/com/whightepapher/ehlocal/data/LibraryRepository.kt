@@ -138,8 +138,11 @@ class LibraryRepository(private val app: Application) {
     @Volatile
     private var batchCancel = false
 
-    /** 空间不够时暂存待导出的书，等用户点「仍要继续」。 */
-    private var pendingBatch: List<LibraryItem>? = null
+    /** 空间不够时暂存待导出的书 + 格式，等用户点「仍要继续」。 */
+    private var pendingBatch: PendingBatch? = null
+
+    /** 待确认的一批：书 + 用户在选择模式里挑的格式。 */
+    private data class PendingBatch(val items: List<LibraryItem>, val format: ExportFormat)
 
     private val _cooldownUntil = MutableStateFlow(settings.cooldownUntil)
     val cooldownUntil: StateFlow<Long> = _cooldownUntil.asStateFlow()
@@ -365,10 +368,13 @@ class LibraryRepository(private val app: Application) {
     /**
      * 多选批量导出：**串行**（一本导完再导下一本），写到和单本导出同一个目标目录。
      *
+     * [format] 是用户在选择模式顶部两段开关里挑的格式，走的是和单本导出完全同一条 writer 路径
+     * （[ExportRecipe] 决定条目名与是否写 ComicInfo.xml）。
+     *
      * 开跑前先估一下总大小：不够就停在 [BatchExportState.SpaceWarning] 等用户确认，
      * 确认走 [confirmBatchSpace]。单本失败记录原因继续下一本；取消只中断当前这本。
      */
-    suspend fun exportBatch(items: List<LibraryItem>) {
+    suspend fun exportBatch(items: List<LibraryItem>, format: ExportFormat = ExportFormat.DEFAULT) {
         if (items.isEmpty()) return
         when (_batchState.value) {
             is BatchExportState.Checking, is BatchExportState.Running -> return
@@ -382,18 +388,18 @@ class LibraryRepository(private val app: Application) {
             exporter.estimateBytes(items) to exporter.availableBytes()
         }
         if (BatchSpace.needsConfirm(needed, available)) {
-            pendingBatch = items
+            pendingBatch = PendingBatch(items, format)
             _batchState.value = BatchExportState.SpaceWarning(needed, available, items.size)
             return
         }
-        runBatch(items, exporter)
+        runBatch(items, format, exporter)
     }
 
-    /** 用户看过「预计需要 X，可用 Y」后仍然要继续。 */
+    /** 用户看过「预计需要 X，可用 Y」后仍然要继续（格式沿用确认前挑的那一个）。 */
     suspend fun confirmBatchSpace() {
-        val items = pendingBatch ?: return
+        val pending = pendingBatch ?: return
         pendingBatch = null
-        runBatch(items, CbzExporter(app, settings))
+        runBatch(pending.items, pending.format, CbzExporter(app, settings))
     }
 
     /** 空间提示里点「不要了」。 */
@@ -402,9 +408,11 @@ class LibraryRepository(private val app: Application) {
         if (_batchState.value is BatchExportState.SpaceWarning) _batchState.value = BatchExportState.Idle
     }
 
-    private suspend fun runBatch(items: List<LibraryItem>, exporter: CbzExporter) = withContext(io) {
-        // 批量导出沿用设置页的「默认格式」（CBZ / ZIP），开跑时读一次。
-        val format = settings.exportFormat
+    private suspend fun runBatch(
+        items: List<LibraryItem>,
+        format: ExportFormat,
+        exporter: CbzExporter,
+    ) = withContext(io) {
         val summary = try {
             // 串行 / 单本失败继续 / 取消只停当前这本：调度规则全在 BatchRunner（有单测）
             BatchRunner.run(
@@ -440,10 +448,11 @@ class LibraryRepository(private val app: Application) {
                         failed = progress.failed,
                     )
                 },
+                format = format,
             )
         } catch (e: CancellationException) {
             _batchState.value = BatchExportState.Cancelled(
-                BatchExportSummary(items.size, 0, emptyList(), cancelled = true),
+                BatchExportSummary(items.size, 0, emptyList(), cancelled = true, format = format),
             )
             throw e
         }

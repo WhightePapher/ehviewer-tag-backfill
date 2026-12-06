@@ -198,19 +198,20 @@ fun SettingsScreen(
             )
 
             Spacer(Modifier.height(16.dp))
-            Text("批量导出默认格式", style = MaterialTheme.typography.titleSmall)
+            Text("导出格式", style = MaterialTheme.typography.titleSmall)
             Spacer(Modifier.height(6.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ExportFormat.entries.forEach { format ->
                     FilterChip(
                         selected = exportFormat == format,
                         onClick = { viewModel.setExportFormat(format) },
-                        label = { Text(format.label) },
+                        label = { Text(format.pick) },
                     )
                 }
             }
             Text(
-                exportFormat.hint + "。单本长按菜单里两种格式都在，这个设置只决定多选批量导出用哪种。",
+                exportFormat.hint + "。选择模式顶部的两段开关与这里同步：改哪边都立刻记住（键 exportFormat），" +
+                    "下次进选择模式沿用上次的选择；批量与单本导出走同一条 writer 路径。",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

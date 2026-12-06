@@ -15,17 +15,21 @@ enum class ExportFormat(
     val extension: String,
     /** 设置页/菜单里的短名。 */
     val label: String,
+    /** 选择模式两段开关上的文字：比 [label] 长一点，一眼看出包里有什么。 */
+    val pick: String,
     /** 一句话说明（UI 里就显示这段）。 */
     val hint: String,
 ) {
     CBZ(
         extension = ".cbz",
         label = "CBZ",
+        pick = "CBZ 压缩包",
         hint = "图片 + ComicInfo.xml（Komga / Mihon 认元数据）",
     ),
     ZIP(
         extension = ".zip",
         label = "ZIP（纯图片）",
+        pick = "纯图片 ZIP",
         hint = "只有图片、条目从 00000001 起连续编号；给 EH 导入本地压缩包用这个",
     ),
     ;
