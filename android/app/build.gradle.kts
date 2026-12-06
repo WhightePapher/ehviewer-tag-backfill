@@ -62,6 +62,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.documentfile:documentfile:1.0.1")
+    // 导出加密：zip4j 的流式 ZipOutputStream（ZipCrypto，见 core/CbzWriter.kt 的注释）
+    implementation("net.lingala.zip4j:zip4j:2.11.5")
 
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")

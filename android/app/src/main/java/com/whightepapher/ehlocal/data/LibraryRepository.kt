@@ -9,6 +9,7 @@ import com.whightepapher.ehlocal.core.BatchSpace
 import com.whightepapher.ehlocal.core.CbzCancelledException
 import com.whightepapher.ehlocal.core.ExportException
 import com.whightepapher.ehlocal.core.ExportFormat
+import com.whightepapher.ehlocal.core.ExportPassword
 import com.whightepapher.ehlocal.core.FetchGate
 import com.whightepapher.ehlocal.core.FetchTarget
 import com.whightepapher.ehlocal.core.GdataBatcher
@@ -141,8 +142,12 @@ class LibraryRepository(private val app: Application) {
     /** 空间不够时暂存待导出的书 + 格式，等用户点「仍要继续」。 */
     private var pendingBatch: PendingBatch? = null
 
-    /** 待确认的一批：书 + 用户在选择模式里挑的格式。 */
-    private data class PendingBatch(val items: List<LibraryItem>, val format: ExportFormat)
+    /** 待确认的一批：书 + 用户在选择模式里挑的格式 + 当时输入的四位数字密码（null = 不加密）。 */
+    private data class PendingBatch(
+        val items: List<LibraryItem>,
+        val format: ExportFormat,
+        val password: String?,
+    )
 
     private val _cooldownUntil = MutableStateFlow(settings.cooldownUntil)
     val cooldownUntil: StateFlow<Long> = _cooldownUntil.asStateFlow()
@@ -320,7 +325,11 @@ class LibraryRepository(private val app: Application) {
      * 条目重排 00000001 起，给 EH 导入用），写到导出目录（SAF 选过就写那里，否则
      * `/sdcard/Download/EHLocal`）。只读源目录，只写目标目录；取消/失败会删掉半成品。
      */
-    suspend fun export(item: LibraryItem, format: ExportFormat = ExportFormat.DEFAULT) {
+    suspend fun export(
+        item: LibraryItem,
+        format: ExportFormat = ExportFormat.DEFAULT,
+        password: String? = null,
+    ) {
         if (_exportState.value is ExportState.Running) return
         val batch = _batchState.value
         if (batch is BatchExportState.Running || batch is BatchExportState.Checking) return
@@ -331,6 +340,7 @@ class LibraryRepository(private val app: Application) {
                 CbzExporter(app, settings).export(
                     item = item,
                     format = format,
+                    password = password,
                     onState = { state ->
                         if (state is ExportState.Running) _exportState.value = state
                     },
@@ -342,6 +352,7 @@ class LibraryRepository(private val app: Application) {
                 sizeBytes = outcome.sizeBytes,
                 pages = outcome.pages,
                 overwritten = outcome.overwritten,
+                encrypted = outcome.encrypted,
             )
         } catch (e: CbzCancelledException) {
             _exportState.value = ExportState.Cancelled(deletedPartial = true)
@@ -371,10 +382,17 @@ class LibraryRepository(private val app: Application) {
      * [format] 是用户在选择模式顶部两段开关里挑的格式，走的是和单本导出完全同一条 writer 路径
      * （[ExportRecipe] 决定条目名与是否写 ComicInfo.xml）。
      *
+     * [password] 是当时输入的四位数字（null = 不加密）：**所有书共用同一个密码**，
+     * 不做每本询问、也不做每本随机；它只在内存里跟着这一轮跑，不落盘。
+     *
      * 开跑前先估一下总大小：不够就停在 [BatchExportState.SpaceWarning] 等用户确认，
      * 确认走 [confirmBatchSpace]。单本失败记录原因继续下一本；取消只中断当前这本。
      */
-    suspend fun exportBatch(items: List<LibraryItem>, format: ExportFormat = ExportFormat.DEFAULT) {
+    suspend fun exportBatch(
+        items: List<LibraryItem>,
+        format: ExportFormat = ExportFormat.DEFAULT,
+        password: String? = null,
+    ) {
         if (items.isEmpty()) return
         when (_batchState.value) {
             is BatchExportState.Checking, is BatchExportState.Running -> return
@@ -382,24 +400,25 @@ class LibraryRepository(private val app: Application) {
         }
         if (_exportState.value is ExportState.Running) return
         batchCancel = false
+        val safePassword = ExportPassword.parse(password)
         val exporter = CbzExporter(app, settings)
         _batchState.value = BatchExportState.Checking(items.size)
         val (needed, available) = withContext(io) {
             exporter.estimateBytes(items) to exporter.availableBytes()
         }
         if (BatchSpace.needsConfirm(needed, available)) {
-            pendingBatch = PendingBatch(items, format)
+            pendingBatch = PendingBatch(items, format, safePassword)
             _batchState.value = BatchExportState.SpaceWarning(needed, available, items.size)
             return
         }
-        runBatch(items, format, exporter)
+        runBatch(items, format, safePassword, exporter)
     }
 
-    /** 用户看过「预计需要 X，可用 Y」后仍然要继续（格式沿用确认前挑的那一个）。 */
+    /** 用户看过「预计需要 X，可用 Y」后仍然要继续（格式 / 密码沿用确认前挑的那一套）。 */
     suspend fun confirmBatchSpace() {
         val pending = pendingBatch ?: return
         pendingBatch = null
-        runBatch(pending.items, pending.format, CbzExporter(app, settings))
+        runBatch(pending.items, pending.format, pending.password, CbzExporter(app, settings))
     }
 
     /** 空间提示里点「不要了」。 */
@@ -411,6 +430,7 @@ class LibraryRepository(private val app: Application) {
     private suspend fun runBatch(
         items: List<LibraryItem>,
         format: ExportFormat,
+        password: String?,
         exporter: CbzExporter,
     ) = withContext(io) {
         val summary = try {
@@ -423,6 +443,7 @@ class LibraryRepository(private val app: Application) {
                     exporter.export(
                         item = item,
                         format = format,
+                        password = password,
                         onState = { state ->
                             if (state is ExportState.Running) {
                                 onProgress(
@@ -449,10 +470,18 @@ class LibraryRepository(private val app: Application) {
                     )
                 },
                 format = format,
+                encrypted = password != null,
             )
         } catch (e: CancellationException) {
             _batchState.value = BatchExportState.Cancelled(
-                BatchExportSummary(items.size, 0, emptyList(), cancelled = true, format = format),
+                BatchExportSummary(
+                    items.size,
+                    0,
+                    emptyList(),
+                    cancelled = true,
+                    format = format,
+                    encrypted = password != null,
+                ),
             )
             throw e
         }

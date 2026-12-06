@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.MoreVert
@@ -83,11 +84,14 @@ import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.whightepapher.ehlocal.core.ExportFormat
+import com.whightepapher.ehlocal.core.ExportPassword
 import com.whightepapher.ehlocal.core.FilterFingerprint
 import com.whightepapher.ehlocal.core.FilterSummary
 import com.whightepapher.ehlocal.core.FilterSummaryText
@@ -134,6 +138,11 @@ fun LibraryScreen(
     val batchState by viewModel.batchState.collectAsStateWithLifecycle()
     val query by viewModel.query.collectAsStateWithLifecycle()
     val exportFormat by viewModel.exportFormat.collectAsStateWithLifecycle()
+
+    // 本次选择模式的四位数字导出密码：只在内存里（不写 SharedPreferences、不落库、不进日志），
+    // 退出选择模式就清空 —— 所以用 remember 而不是 rememberSaveable（后者会进 SavedState 落盘）。
+    var exportPassword by remember { mutableStateOf<String?>(null) }
+    var passwordDialogOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     var sheetNamespace by remember { mutableStateOf<String?>(null) }
@@ -222,6 +231,14 @@ fun LibraryScreen(
         }
     }
 
+    // 退出选择模式（返回键 / × / 导出完成）→ 密码立刻清空，下次进来要重新输入。
+    LaunchedEffect(selection.active) {
+        if (!selection.active) {
+            exportPassword = null
+            passwordDialogOpen = false
+        }
+    }
+
     // 导出中按返回键 = 取消：停下并删掉写了一半的文件（不退出 App）。
     // 多选模式下返回键 = 退出选择模式（批量导出进行中则先取消当前这本）。
     BackHandler(
@@ -304,15 +321,17 @@ fun LibraryScreen(
                     SelectionBar(
                         count = selection.count,
                         format = exportFormat,
+                        password = exportPassword,
                         only = selection.only,
                         busy = batchRunning,
                         onFormat = viewModel::setExportFormat,
+                        onPassword = { passwordDialogOpen = true },
                         onExport = {
                             val picked = selection.chosen
                             if (picked.isEmpty()) {
                                 toast(context, "先选几本再导出")
                             } else {
-                                viewModel.exportBatch(picked, exportFormat)
+                                viewModel.exportBatch(picked, exportFormat, exportPassword)
                             }
                         },
                         actions = actions,
@@ -432,6 +451,17 @@ fun LibraryScreen(
             )
         }
 
+        // 密码输入框（只在选择模式里能打开）：确定 = 用输入的数字，清除 = 不加密。
+        if (passwordDialogOpen && selection.active) {
+            PasswordDialog(
+                onDismiss = { passwordDialogOpen = false },
+                onConfirm = { value ->
+                    exportPassword = value
+                    passwordDialogOpen = false
+                },
+            )
+        }
+
         // 批量结束（成功/取消）都弹结果：成功 X / 失败 Y + 每本失败原因。
         val finished = batchState
         if (finished is BatchExportState.Done || finished is BatchExportState.Cancelled) {
@@ -443,7 +473,11 @@ fun LibraryScreen(
             if (summary != null) {
                 AlertDialog(
                     onDismissRequest = viewModel::clearBatchState,
-                    title = { Text("批量导出 · ${summary.format.pick}") },
+                    title = {
+                        Text(
+                            "批量导出 · ${summary.format.pick}" + if (summary.encrypted) "（加密）" else "",
+                        )
+                    },
                     text = { Text(summary.report()) },
                     confirmButton = {
                         TextButton(onClick = viewModel::clearBatchState) { Text("知道了") }
@@ -589,18 +623,23 @@ private class SnapshotRef {
 }
 
 /**
- * 选择模式工具栏（顶部栏下面一行）：
- * 左边两段开关挑导出格式（CBZ 压缩包 / 纯图片 ZIP），右边「导出 N 本」+ ⋮ 单本动作菜单。
+ * 选择模式工具栏（顶部栏下面两行）：
+ *  - 第一行：两段开关挑导出格式（CBZ 压缩包 / 纯图片 ZIP），紧跟一个「密码」按钮；
+ *  - 第二行：格式说明（CBZ + 密码时换成警示）+ 「导出 N 本」+ ⋮ 单本动作菜单。
  *
- * 格式选择直接写 SharedPreferences `exportFormat`，下次进选择模式沿用上次的选择。
+ * 原来三组控件挤一行，加了密码按钮后窄屏会把导出按钮/⋮ 挤出屏幕，所以拆成两行；
+ * 交互不变（点格式就切、点导出开跑）。格式选择直接写 SharedPreferences `exportFormat`，
+ * **密码不写任何地方**，只活在本次选择模式会话里。
  */
 @Composable
 private fun SelectionBar(
     count: Int,
     format: ExportFormat,
+    password: String?,
     only: LibraryItem?,
     busy: Boolean,
     onFormat: (ExportFormat) -> Unit,
+    onPassword: () -> Unit,
     onExport: () -> Unit,
     actions: CardActions,
 ) {
@@ -612,20 +651,101 @@ private fun SelectionBar(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             FormatSwitch(format = format, onChange = onFormat)
+            Spacer(Modifier.width(8.dp))
+            PasswordChip(password = password, onClick = onPassword)
             Spacer(Modifier.weight(1f))
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            // 选了 CBZ 又设了密码：格式说明换成警示（不弹窗打断），提醒 Komga / Mihon / EH 打不开。
+            val cbzEncrypted = format == ExportFormat.CBZ && password != null
+            Text(
+                if (cbzEncrypted) {
+                    "加密后的 CBZ 在 Komga / Mihon / EH 里打不开，只用于自己留档"
+                } else {
+                    format.hint
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (cbzEncrypted) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                fontWeight = if (cbzEncrypted) FontWeight.SemiBold else null,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(6.dp))
             Button(onClick = onExport, enabled = count > 0 && !busy) {
                 Text(if (count > 0) "导出 $count 本" else "导出")
             }
             SelectionOverflow(only = only, actions = actions)
         }
-        Text(
-            format.hint,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
     }
+}
+
+/**
+ * 密码按钮：未设置显示 `密码`，设置后显示 `密码 4 位` —— **不回显具体数字**
+ * （选择模式常在公共场合滑，屏幕上的数字就是密码本身）。
+ */
+@Composable
+private fun PasswordChip(password: String?, onClick: () -> Unit) {
+    val set = password != null
+    Text(
+        ExportPassword.label(password),
+        style = MaterialTheme.typography.labelMedium,
+        color = if (set) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 1,
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(
+                if (set) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    )
+}
+
+/**
+ * 四位数字密码输入框：`KeyboardType.NumberPassword`、只收数字、最多 4 位；
+ * 不足 4 位时「确定」置灰。`清除` = 这一轮不加密（把已设的密码清掉），
+ * 点外面关掉 = 什么都不改。已设置的密码不回显（重新打开输入框是空的）。
+ */
+@Composable
+private fun PasswordDialog(onDismiss: () -> Unit, onConfirm: (String?) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("导出密码") },
+        text = {
+            Column {
+                Text(
+                    "4 位数字，这次批量导出所有书共用同一个密码；退出选择模式就清空（不保存、不进日志）。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { input ->
+                        text = input.filter { ch -> ch in '0'..'9' }.take(ExportPassword.LENGTH)
+                    },
+                    singleLine = true,
+                    label = { Text("4 位数字") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation(),
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(text) }, enabled = ExportPassword.isValid(text)) {
+                Text("确定")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = { onConfirm(null) }) { Text("清除") }
+        },
+    )
 }
 
 /** 导出格式两段开关：两个选项都看得见，点哪边就切哪边（切完立刻记进 SharedPreferences）。 */
@@ -1422,9 +1542,11 @@ private fun TagFilterSheet(
     }
 }
 
-private fun exportDoneMessage(state: ExportState.Done): String =
-    "已导出：${state.path}（${CbzExporter.formatBytes(state.sizeBytes)}，${state.pages} 页）" +
-        if (state.overwritten) "（已覆盖同名文件）" else ""
+private fun exportDoneMessage(state: ExportState.Done): String {
+    val encrypted = if (state.encrypted) "，加密" else ""
+    val overwritten = if (state.overwritten) "（已覆盖同名文件）" else ""
+    return "已导出：${state.path}（${CbzExporter.formatBytes(state.sizeBytes)}，${state.pages} 页$encrypted）$overwritten"
+}
 
 /**
  * 批量导出的一行状态：`正在导出 3/12：书名… (45/196)`，右侧「取消」。

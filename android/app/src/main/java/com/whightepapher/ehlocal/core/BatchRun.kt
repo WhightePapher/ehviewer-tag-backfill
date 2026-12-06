@@ -30,6 +30,7 @@ object BatchRunner {
      * @param exportOne 导一本；失败请抛 [ExportException]（带用户能看懂的原因），
      *   取消请抛 [CbzCancelledException]。`onProgress` 用于上报当前这本的页进度。
      * @param format 这一轮用的导出格式，只写进汇总（决定结果文案里的「CBZ 压缩包 / 纯图片 ZIP」）。
+     * @param encrypted 这一轮是否整批共用同一个密码（只写进汇总，决定文案里的「，加密」）。
      */
     fun <T> run(
         items: List<T>,
@@ -39,6 +40,7 @@ object BatchRunner {
         isCancelled: () -> Boolean,
         onProgress: (Progress) -> Unit = {},
         format: ExportFormat = ExportFormat.DEFAULT,
+        encrypted: Boolean = false,
     ): BatchExportSummary {
         val failures = ArrayList<BatchExportFailure>()
         var succeeded = 0
@@ -47,7 +49,7 @@ object BatchRunner {
         for (item in items) {
             index++
             if (isCancelled()) {
-                return BatchExportSummary(total, succeeded, failures, cancelled = true, format = format)
+                return BatchExportSummary(total, succeeded, failures, cancelled = true, format = format, encrypted = encrypted)
             }
             onProgress(Progress(index, total, title(item), 0, 0, preparing = true, succeeded = succeeded, failed = failures.size))
             try {
@@ -59,7 +61,7 @@ object BatchRunner {
                 succeeded++
             } catch (e: CbzCancelledException) {
                 // 当前这本的半成品由导出实现自己删掉
-                return BatchExportSummary(total, succeeded, failures, cancelled = true, format = format)
+                return BatchExportSummary(total, succeeded, failures, cancelled = true, format = format, encrypted = encrypted)
             } catch (e: java.util.concurrent.CancellationException) {
                 // 协程被取消（进程退出等）：把已经完成的写进汇总，然后照常往上抛
                 throw e
@@ -73,6 +75,6 @@ object BatchRunner {
                 )
             }
         }
-        return BatchExportSummary(total, succeeded, failures, format = format)
+        return BatchExportSummary(total, succeeded, failures, format = format, encrypted = encrypted)
     }
 }

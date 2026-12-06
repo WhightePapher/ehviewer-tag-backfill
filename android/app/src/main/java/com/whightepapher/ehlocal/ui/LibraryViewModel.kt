@@ -223,9 +223,13 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** 一键导出（不弹选择框：目录来自设置或默认 Download/EHLocal）。[format] 决定 CBZ / 纯图片 ZIP。 */
-    fun export(item: LibraryItem, format: ExportFormat = ExportFormat.DEFAULT) {
+    fun export(
+        item: LibraryItem,
+        format: ExportFormat = ExportFormat.DEFAULT,
+        password: String? = null,
+    ) {
         if (repository.exportState.value is ExportState.Running) return
-        viewModelScope.launch { repository.export(item, format) }
+        viewModelScope.launch { repository.export(item, format, password) }
     }
 
     fun cancelExport() {
@@ -239,10 +243,15 @@ class LibraryViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * 多选批量导出（串行）：点「导出」直接开跑，不弹框。
      * [format] 来自选择模式顶部的两段开关（默认沿用上次选择，存 SharedPreferences `exportFormat`）。
+     * [password] 是选择模式里输入的四位数字（null = 不加密）：整批共用这一个，只活在本次会话。
      */
-    fun exportBatch(items: List<LibraryItem>, format: ExportFormat = _exportFormat.value) {
+    fun exportBatch(
+        items: List<LibraryItem>,
+        format: ExportFormat = _exportFormat.value,
+        password: String? = null,
+    ) {
         if (items.isEmpty()) return
-        viewModelScope.launch { repository.exportBatch(items, format) }
+        viewModelScope.launch { repository.exportBatch(items, format, password) }
     }
 
     /** 空间不足提示里点「仍要继续」。 */

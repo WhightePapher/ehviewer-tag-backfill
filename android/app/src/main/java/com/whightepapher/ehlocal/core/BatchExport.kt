@@ -29,6 +29,8 @@ data class BatchExportFailure(
  * 单本失败只记一行原因、继续下一本，不会整体中断。
  *
  * [cancelled] = 用户中途按了取消（当前这本的半成品已删，已完成的书保留）。
+ * [encrypted] = 这一轮整批用了同一个四位数字密码（结果文案必须写出来，
+ * 不然用户过几天分不清哪些包要密码）。
  */
 data class BatchExportSummary(
     val requested: Int,
@@ -37,11 +39,17 @@ data class BatchExportSummary(
     val cancelled: Boolean = false,
     /** 这一轮用的导出格式：结果文案里必须说清楚（CBZ 压缩包 / 纯图片 ZIP）。 */
     val format: ExportFormat = ExportFormat.DEFAULT,
+    /** 这一轮是否加密（批量共用同一个密码）。 */
+    val encrypted: Boolean = false,
 ) {
     val failed: Int get() = failures.size
 
     /** 已处理（成功 + 失败）本数；取消时可能小于 [requested]。 */
     val processed: Int get() = succeeded + failures.size
+
+    /** 文案里的格式：`纯图片 ZIP` / `CBZ 压缩包，加密`。 */
+    private fun formatText(): String =
+        if (encrypted) "${format.pick}，加密" else format.pick
 
     /**
      * 结果对话框的正文（格式必须写清楚）：
@@ -54,11 +62,11 @@ data class BatchExportSummary(
     fun report(): String {
         val sb = StringBuilder()
         if (cancelled) {
-            sb.append("批量导出已取消（").append(format.pick).append("）：成功 ")
+            sb.append("批量导出已取消（").append(formatText()).append("）：成功 ")
                 .append(succeeded).append(" / 失败 ").append(failures.size)
             sb.append("（已完成的 ").append(succeeded).append(" 本保留，没留下半成品）")
         } else {
-            sb.append("已导出 ").append(succeeded).append(" 本（").append(format.pick).append("）")
+            sb.append("已导出 ").append(succeeded).append(" 本（").append(formatText()).append("）")
             if (failures.isNotEmpty()) sb.append("，失败 ").append(failures.size)
         }
         if (failures.isNotEmpty()) {
@@ -71,8 +79,11 @@ data class BatchExportSummary(
     }
 
     companion object {
-        fun success(requested: Int, format: ExportFormat = ExportFormat.DEFAULT) =
-            BatchExportSummary(requested, requested, format = format)
+        fun success(
+            requested: Int,
+            format: ExportFormat = ExportFormat.DEFAULT,
+            encrypted: Boolean = false,
+        ) = BatchExportSummary(requested, requested, format = format, encrypted = encrypted)
     }
 }
 

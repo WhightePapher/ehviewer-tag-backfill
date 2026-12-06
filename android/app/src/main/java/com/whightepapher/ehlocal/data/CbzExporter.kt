@@ -16,6 +16,7 @@ import com.whightepapher.ehlocal.core.DirEntry
 import com.whightepapher.ehlocal.core.ExportException
 import com.whightepapher.ehlocal.core.ExportFormat
 import com.whightepapher.ehlocal.core.ExportPaths
+import com.whightepapher.ehlocal.core.ExportPassword
 import com.whightepapher.ehlocal.core.ExportRecipe
 import com.whightepapher.ehlocal.core.LibraryItem
 import com.whightepapher.ehlocal.core.LocalCbzTarget
@@ -47,6 +48,8 @@ sealed interface ExportState {
         val pages: Int,
         /** 目标目录里本来就有同名文件，这次覆盖了它。 */
         val overwritten: Boolean,
+        /** 这次用了四位数字密码（结果文案要写出来）。 */
+        val encrypted: Boolean = false,
     ) : ExportState
 
     data class Failed(val message: String) : ExportState
@@ -96,6 +99,7 @@ data class ExportOutcome(
     val sizeBytes: Long,
     val pages: Int,
     val overwritten: Boolean,
+    val encrypted: Boolean = false,
 )
 
 /**
@@ -112,12 +116,21 @@ class CbzExporter(
 
     private val resolver: ContentResolver get() = context.contentResolver
 
+    /**
+     * 导出一本。`password` 为 null 时与以前完全同一条路径（JDK STORED，逐字节一致）；
+     * 非 null 时整本用 ZipCrypto 加密（四位数字，批量导出时由调用方传同一个）。
+     */
     fun export(
         item: LibraryItem,
         format: ExportFormat = ExportFormat.DEFAULT,
+        password: String? = null,
         onState: (ExportState) -> Unit,
         isCancelled: () -> Boolean,
     ): ExportOutcome {
+        // 密码只接受恰好 4 位数字；UI 的确定按钮已经拦过，这里是最后一道（也不进日志）。
+        if (password != null && !ExportPassword.isValid(password)) {
+            throw ExportException("导出密码必须是 4 位数字")
+        }
         val title = item.displayTitle
         val source = openSource(item.dirname)
         try {
@@ -166,6 +179,7 @@ class CbzExporter(
                         out = out,
                         pages = pages,
                         comicInfoXml = comicInfo,
+                        password = password,
                         onProgress = { done, total, bytes ->
                             written = bytes
                             onState(ExportState.Running(title, ExportState.Phase.Write, done, total))
@@ -185,6 +199,7 @@ class CbzExporter(
                 sizeBytes = sink.sizeOr(estimated),
                 pages = pages.size,
                 overwritten = overwritten,
+                encrypted = password != null,
             )
         } finally {
             source.close()

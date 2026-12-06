@@ -77,6 +77,39 @@ class BatchExportTest {
     }
 
     @Test
+    fun `report says encrypted when the batch shared a password`() {
+        assertEquals(
+            "已导出 3 本（纯图片 ZIP，加密）",
+            BatchExportSummary.success(3, ExportFormat.ZIP, encrypted = true).report(),
+        )
+        val cancelled = BatchExportSummary(
+            requested = 3,
+            succeeded = 1,
+            cancelled = true,
+            format = ExportFormat.CBZ,
+            encrypted = true,
+        ).report()
+        assertTrue(cancelled.startsWith("批量导出已取消（CBZ 压缩包，加密）：成功 1 / 失败 0"))
+    }
+
+    @Test
+    fun `encrypted report keeps the failure list unchanged`() {
+        val summary = BatchExportSummary(
+            requested = 2,
+            succeeded = 1,
+            failures = listOf(BatchExportFailure(4289375, "xxx", "这个目录里没有图片")),
+            format = ExportFormat.ZIP,
+            encrypted = true,
+        )
+        assertEquals(
+            "已导出 1 本（纯图片 ZIP，加密），失败 1\n" +
+                "失败：\n" +
+                "  - 4289375-xxx：这个目录里没有图片",
+            summary.report(),
+        )
+    }
+
+    @Test
     fun `runner carries the chosen format into the summary`() {
         val summary = BatchRunner.run(
             items = listOf(1L),
@@ -87,7 +120,41 @@ class BatchExportTest {
             format = ExportFormat.ZIP,
         )
         assertEquals(ExportFormat.ZIP, summary.format)
+        assertFalse(summary.encrypted)
         assertTrue(summary.report().startsWith("已导出 1 本（纯图片 ZIP）"))
+    }
+
+    @Test
+    fun `runner carries the encrypted flag into every summary shape`() {
+        val success = BatchRunner.run(
+            items = listOf(1L),
+            gid = { it },
+            title = { "book$it" },
+            exportOne = { _, _ -> },
+            isCancelled = { false },
+            format = ExportFormat.ZIP,
+            encrypted = true,
+        )
+        assertTrue(success.encrypted)
+        assertEquals("已导出 1 本（纯图片 ZIP，加密）", success.report())
+
+        var cancelled = false
+        val stopped = BatchRunner.run(
+            items = listOf(1L, 2L),
+            gid = { it },
+            title = { "book$it" },
+            exportOne = { item, _ ->
+                if (item == 2L) {
+                    cancelled = true
+                    throw CbzCancelledException()
+                }
+            },
+            isCancelled = { cancelled },
+            encrypted = true,
+        )
+        assertTrue(stopped.cancelled)
+        assertTrue(stopped.encrypted)
+        assertEquals("批量导出已取消（CBZ 压缩包，加密）：成功 1 / 失败 0（已完成的 1 本保留，没留下半成品）", stopped.report())
     }
 
     @Test
