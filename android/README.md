@@ -15,7 +15,7 @@
 cd android
 export ANDROID_HOME=/path/to/android-sdk
 export ANDROID_SDK_ROOT=$ANDROID_HOME
-./gradlew testDebugUnitTest        # 129 个 JVM 单测（debug+release 各一遍）
+./gradlew testDebugUnitTest        # 204 个 JVM 单测（debug+release 各一遍）
 ./gradlew assembleDebug            # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleRelease          # app/build/outputs/apk/release/app-release.apk
 ```
