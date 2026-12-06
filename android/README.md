@@ -93,7 +93,8 @@ android/app/src/main/java/com/whightepapher/ehlocal/
 │   ├── LibrarySql.kt      galleries 建表 SQL + 扫描/导入要写的列（JVM 单测共用）
 │   ├── CbzExport.kt       导出文件名（清洗 + 边界截断）、图片筛选排序、ZIP 条目重排、ComicInfo.xml
 │   ├── ExportFormat.kt    导出格式（CBZ = 图片 + ComicInfo / ZIP = 只有图片，给 EH 导入）
-│   ├── CbzWriter.kt       流式 STORED zip 写入 + CRC 预扫（64KB 缓冲）
+│   ├── ExportPassword.kt  导出密码（恰好 4 位数字；只活在本次选择模式，不落盘）
+│   ├── CbzWriter.kt       流式 STORED zip 写入 + CRC 预扫（64KB 缓冲）；可选密码时换 zip4j 流式 writer（ZipCrypto）
 │   ├── BatchExport.kt     批量导出的结果汇总 / 空间检查 / 字节数格式化
 │   ├── BatchRun.kt        串行批量调度（失败继续、取消只停当前这本）
 │   ├── Json.kt / HtmlText.kt  极简 JSON 解析、HTML 实体还原
@@ -136,4 +137,5 @@ gdata 请求构造与响应解析（HTML 转义、`gid` 错误、顶层错误、
 CBZ 文件名（非法字符换 `_`、空白压缩、80 字边界截断含全角 `】`、无边界硬切、空标题兜底 gid、
 重名覆盖 vs 编号）、批量导出（结果汇总文案、空间检查、串行顺序、失败继续、取消只停当前这本）、
 纯图片 ZIP（乱序 + 混合扩展名重排成 8 位补零条目、只图片过滤、包内无 ComicInfo 且全 STORED）、
+导出加密（密码只收恰好 4 位数字、`0000` 合法；无密码产出条目名/STORED 不变；有密码用 zip4j 读回校验 ZipCrypto、错密码必须失败）、
 标签面板搜索（子串、忽略大小写、空查询恢复全部）。
